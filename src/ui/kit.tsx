@@ -181,6 +181,15 @@ export async function copyText(text: string) {
 
 // ---------- Building blocks ----------
 
+// Keep sheets above the on-screen keyboard, so their buttons can always be reached.
+const view = window.visualViewport;
+const liftSheets = () => {
+  const covered = view && view.scale === 1 ? Math.max(0, window.innerHeight - view.height - view.offsetTop) : 0;
+  document.documentElement.style.setProperty('--kb', `${Math.round(covered)}px`);
+};
+view?.addEventListener('resize', liftSheets);
+view?.addEventListener('scroll', liftSheets);
+
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ComponentChildren }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -260,7 +269,13 @@ export function Stepper({ qty, onQty, min = 1, max = 99999, name }: { qty: numbe
       <button class="btn icon" aria-label="One less" disabled={qty <= min} onClick={() => set(qty - 1)}><Icon name="minus" /></button>
       <input
         class="input" inputMode="numeric" aria-label="Quantity" value={String(qty)}
-        onFocus={(e) => e.currentTarget.select()} onChange={(e) => { set(parseInt(e.currentTarget.value, 10) || min); e.currentTarget.value = String(qty); }}
+        maxLength={5} onFocus={(e) => e.currentTarget.select()}
+        onInput={(e) => {
+          // Counts as she types, so the total is right even if she taps Cash straight away.
+          const n = parseInt(e.currentTarget.value.replace(/\D/g, ''), 10);
+          if (n > 0) set(n);
+        }}
+        onBlur={(e) => { e.currentTarget.value = String(qty); }}
       />
       <button class="btn icon" aria-label="One more" disabled={qty >= max} onClick={() => set(qty + 1)}><Icon name="plus" /></button>
     </div>

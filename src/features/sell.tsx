@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { StockWarning, fullName, recordSale, voidSale } from '../db/ops';
 import { loadCatalog, quickPick, searchItems, type Item } from '../db/queries';
 import { uid } from '../db/schema';
-import { cartTotals, currency, money, parseMoney, type Discount } from '../domain/money';
+import { cartTotals, currency, money, parseMoney, plainMoney, type Discount } from '../domain/money';
 import {
   Badge, Chips, Empty, Field, Icon, MoneyText, Search, Sheet, Stepper, Text, ask, attempt, createStore, go, toast, useLive,
 } from '../ui/kit';
@@ -91,7 +91,7 @@ export function Sell() {
   const [query, setQuery] = useState('');
   const [chip, setChip] = useState('quick');
   const [limit, setLimit] = useState(30);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<'' | 'cart' | 'split'>('');
   const filled = cart.lines.length > 0;
   useEffect(() => {
     // Messages sit above the payment buttons and never cover them.
@@ -130,13 +130,15 @@ export function Sell() {
         {found.slice(0, limit).map((item) => {
           const qty = cart.lines.find((l) => l.item.id === item.id)?.qty;
           return (
-            <button key={item.id} class={`tile ${qty ? 'in' : ''}`} onClick={() => addToCart(item)} aria-label={`Add ${itemName(item)}, ${money(item.variant.sellPrice)}${qty ? `, ${qty} in this sale` : ''}`}>
-              {qty && <span class="count">{qty}</span>}
-              <span class="bold" style={qty ? { paddingRight: '2rem' } : undefined}>{item.product.name}</span>
-              {item.variant.label && <span class="small muted">{item.variant.label}</span>}
-              <span class="price">{money(item.variant.sellPrice)}</span>
-              <span class="small muted">{item.variant.stock > 0 ? `${item.variant.stock} left` : 'None left'}</span>
-            </button>
+            <div key={item.id} class={`tile ${qty ? 'in' : ''}`}>
+              <button class="add" onClick={() => addToCart(item)} aria-label={`Add ${itemName(item)}, ${money(item.variant.sellPrice)}${qty ? `, ${qty} in this sale` : ''}`}>
+                <span class="bold">{item.product.name}</span>
+                {item.variant.label && <span class="small muted">{item.variant.label}</span>}
+                <span class="price">{money(item.variant.sellPrice)}</span>
+                {!qty && <span class="small muted">{item.variant.stock > 0 ? `${item.variant.stock} left` : 'None left'}</span>}
+              </button>
+              {qty && <Stepper name={itemName(item)} qty={qty} min={0} onQty={(n) => setLine(item.id, n ? { qty: n } : null)} />}
+            </div>
           );
         })}
       </div>
@@ -145,18 +147,20 @@ export function Sell() {
       {count > 0 && (
         <div class="bar">
           <div>
-            <button class="btn plain full" style={{ justifyContent: 'space-between', padding: '0.25rem' }} onClick={() => setOpen(true)}>
+            <button class="btn plain full" style={{ justifyContent: 'space-between', padding: '0.25rem' }} onClick={() => setOpen('cart')}>
               <span style={{ textAlign: 'left' }}>{count} {count === 1 ? 'item' : 'items'}<br /><span class="small">See sale &amp; change</span></span>
               <span class="big nowrap">{money(totals.total)}</span>
             </button>
             <div class="row">
               <button class="btn cash pay" onClick={() => pay(totals.total, 0)}><Icon name="cash" /> Cash</button>
               <button class="btn momo pay" onClick={() => pay(0, totals.total)}><Icon name="momo" /> MoMo</button>
+              <button class="btn pay both" aria-label="Both: part cash, part MoMo" onClick={() => setOpen('split')}>Both</button>
             </div>
           </div>
         </div>
       )}
-      {open && count > 0 && <CartSheet onClose={() => setOpen(false)} />}
+      {open === 'cart' && count > 0 && <CartSheet onClose={() => setOpen('')} onSplit={() => setOpen('split')} />}
+      {open === 'split' && count > 0 && <SplitSheet onClose={() => setOpen('')} />}
     </main>
   );
 }
@@ -167,16 +171,14 @@ const Top0 = () => (
   </header>
 );
 
-function CartSheet({ onClose }: { onClose: () => void }) {
+function CartSheet({ onClose, onSplit }: { onClose: () => void; onSplit: () => void }) {
   const cart = cartStore.use();
   const totals = totalsOf(cart);
   const [given, setGiven] = useState('');
   const [note, setNote] = useState('');
-  const [split, setSplit] = useState(false);
-  const [cashPart, setCashPart] = useState('');
   const cashGiven = parseMoney(given);
-  const part = parseMoney(cashPart);
-  const splitOk = part !== null && part > 0 && part < totals.total;
+  // Less cash than the total: the rest can only come from MoMo, so that is what gets saved.
+  const partCash = cashGiven !== null && cashGiven > 0 && cashGiven < totals.total ? cashGiven : 0;
   const finish = async (cash: number, momo: number) => {
     if (await pay(cash, momo, note)) onClose();
   };
@@ -218,41 +220,64 @@ function CartSheet({ onClose }: { onClose: () => void }) {
         <span class="big nowrap">{money(totals.total)}</span>
       </div>
 
-      {!split && (
-        <div class="stack">
-          <Field label="Cash the customer gives (optional)"><MoneyText value={given} onValue={setGiven} /></Field>
-          <div class="chips">
-            {[5, 10, 20, 50, 100, 200].filter((n) => n * 100 >= totals.total).map((n) => (
-              <button key={n} class="chip" aria-pressed={cashGiven === n * 100} onClick={() => setGiven(String(n))}>{n}</button>
-            ))}
-          </div>
-          {cashGiven !== null && (
-            <div class="change row" role="status">
-              <span class="grow bold">{cashGiven >= totals.total ? 'Change to give' : 'Still to pay'}</span>
-              <span class="big nowrap">{money(Math.abs(cashGiven - totals.total))}</span>
-            </div>
-          )}
+      <Field label="Cash the customer gives (optional)"><MoneyText value={given} onValue={setGiven} /></Field>
+      <div class="chips">
+        {[5, 10, 20, 50, 100, 200].filter((n) => n * 100 >= totals.total).map((n) => (
+          <button key={n} class="chip" aria-pressed={cashGiven === n * 100} onClick={() => setGiven(String(n))}>{n}</button>
+        ))}
+      </div>
+      {cashGiven !== null && (
+        <div class="change row" role="status">
+          <span class="grow bold">{cashGiven >= totals.total ? 'Change to give' : 'Still to pay'}</span>
+          <span class="big nowrap">{money(Math.abs(cashGiven - totals.total))}</span>
         </div>
       )}
       <Field label="MoMo note (optional)"><Text value={note} onValue={setNote} placeholder="Sender name or last digits" /></Field>
-      <label class="check">
-        <input type="checkbox" checked={split} onChange={(e) => setSplit(e.currentTarget.checked)} />
-        Part cash, part MoMo
-      </label>
-      {split ? (
-        <div class="stack">
-          <Field label="Cash part"><MoneyText value={cashPart} onValue={setCashPart} /></Field>
-          <p role="status" class="bold">{splitOk ? `MoMo part: ${money(totals.total - part)}` : `Enter a cash part below ${money(totals.total)}.`}</p>
-          <button class="btn main pay" disabled={!splitOk} onClick={() => splitOk && finish(part, totals.total - part)}>Save sale</button>
-        </div>
+      {partCash ? (
+        <button class="btn momo pay full" onClick={() => finish(partCash, totals.total - partCash)}>
+          <Icon name="momo" /> <span>Rest by MoMo: <span class="nowrap">{money(totals.total - partCash)}</span></span>
+        </button>
       ) : (
         <div class="row">
           <button class="btn cash pay" onClick={() => finish(totals.total, 0)}><Icon name="cash" /> Cash</button>
           <button class="btn momo pay" onClick={() => finish(0, totals.total)}><Icon name="momo" /> MoMo</button>
+          <button class="btn pay both" aria-label="Both: part cash, part MoMo" onClick={onSplit}>Both</button>
         </div>
       )}
       {cart.lines.some((l) => l.item.variant.stock < l.qty) && <Badge kind="warn" icon="warn">More than the app counts in stock</Badge>}
       <button class="btn plain full" onClick={() => { cartStore.set(emptyCart()); onClose(); }}>Clear this sale</button>
+    </Sheet>
+  );
+}
+
+/** Part cash, part MoMo. Typing one part fills in the other. */
+function SplitSheet({ onClose }: { onClose: () => void }) {
+  const total = totalsOf(cartStore.use()).total;
+  const [cash, setCash] = useState('');
+  const [momo, setMomo] = useState('');
+  const [note, setNote] = useState('');
+  const [tried, setTried] = useState(false);
+  const cashPart = parseMoney(cash);
+  const momoPart = parseMoney(momo);
+  const ok = cashPart !== null && momoPart !== null && cashPart > 0 && momoPart > 0 && cashPart + momoPart === total;
+  const type = (text: string, set: (v: string) => void, setOther: (v: string) => void) => {
+    set(text);
+    const value = parseMoney(text);
+    setOther(value !== null && value <= total ? plainMoney(total - value) : '');
+  };
+  return (
+    <Sheet title="Part cash, part MoMo" onClose={onClose}>
+      <div class="row"><span class="grow bold">To pay</span><span class="big nowrap">{money(total)}</span></div>
+      <div class="two">
+        <Field label="Cash part"><MoneyText value={cash} onValue={(t) => type(t, setCash, setMomo)} /></Field>
+        <Field label="MoMo part"><MoneyText value={momo} onValue={(t) => type(t, setMomo, setCash)} /></Field>
+      </div>
+      {tried && !ok && <p class="error" role="alert">Enter the cash the customer gave. It must be less than {money(total)}.</p>}
+      <button class="btn main pay full" onClick={async () => {
+        setTried(true);
+        if (ok && (await pay(cashPart, momoPart, note))) onClose();
+      }}>Save sale</button>
+      <Field label="MoMo note (optional)"><Text value={note} onValue={setNote} placeholder="Sender name or last digits" /></Field>
     </Sheet>
   );
 }

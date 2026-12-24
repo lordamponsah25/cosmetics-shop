@@ -16,9 +16,9 @@ For anything that fails, note the step number, the phone model, and take a scree
 ## Stock and selling
 6. Add a product with a **photo from the camera**, a cost price, a selling price, a quantity and an expiry date.
 7. Use **Save & Add Another** to add a product with two shades.
-8. On **Sell**, tap a product, then **Cash**. Then tap **Undo**. The stock should go back up.
+8. On **Sell**, tap a product a few times. Use **−** to take one off, then tap the number and type a different quantity. Tap **Cash**, then **Undo**. The stock should go back up.
 9. Sell two items. Tap **See sale & change**, enter the cash given, and check the change.
-10. Sell something with **Part cash, part MoMo**. Check that **Reports** shows the right Cash and MoMo.
+10. Sell something with **Both**. Enter the cash part and check that the MoMo part fills in by itself. With the keyboard open, can you still reach **Save sale**? Then check that **Reports** shows the right Cash and MoMo.
 11. Typing prices: does the number keyboard open, and does it have a decimal point?
 12. Close the app completely and open it again. Everything should still be there.
 

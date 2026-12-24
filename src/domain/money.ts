@@ -19,9 +19,9 @@ export function money(pesewas: number): string {
   return `${pesewas < 0 ? '-' : ''}${symbol}\u00a0${plainMoney(Math.abs(pesewas))}`;
 }
 
-/** "45", "45.5", "1,200.50" -> pesewas. Anything unclear -> null. */
+/** "45", "45.5", "1,200.50", and "45,50" from phones with a comma key -> pesewas. Anything unclear -> null. */
 export function parseMoney(text: string): number | null {
-  const clean = text.trim().replace(/\s/g, '');
+  const clean = text.trim().replace(/\s/g, '').replace(/^(\d+),(\d{1,2})$/, '$1.$2');
   if (!/^(\d+|\d{1,3}(,\d{3})+)?(\.\d{0,2})?$/.test(clean) || !/\d/.test(clean)) return null;
   const [whole = '', part = ''] = clean.replace(/,/g, '').split('.');
   const value = Number(whole || '0') * 100 + Number(part.padEnd(2, '0'));

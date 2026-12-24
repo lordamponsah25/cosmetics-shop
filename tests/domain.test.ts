@@ -13,9 +13,12 @@ describe('money', () => {
     expect(parseMoney('19.99')).toBe(1999);
     expect(parseMoney('1.15')).toBe(115); // 1.15 * 100 is 114.99999999999999 with decimals
     expect(parseMoney('0')).toBe(0);
+    expect(parseMoney('15,50')).toBe(1550);
+    expect(parseMoney('1,5')).toBe(150);
+    expect(parseMoney('1,500')).toBe(150000);
   });
   it('refuses unclear prices', () => {
-    for (const bad of ['', '.', 'abc', '-5', '1.234', '1,5', '1.2.3', '99999999999']) expect(parseMoney(bad)).toBeNull();
+    for (const bad of ['', '.', 'abc', '-5', '1.234', '12,34,5', '1.2.3', '99999999999']) expect(parseMoney(bad)).toBeNull();
   });
   it('shows cedis', () => {
     expect(money(4500)).toBe('GH₵\u00a045.00');
