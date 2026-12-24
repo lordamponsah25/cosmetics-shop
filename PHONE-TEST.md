@@ -6,12 +6,12 @@ For anything that fails, note the step number, the phone model, and take a scree
 ## Install
 1. **Android:** open the address in Chrome. Tap **Put it on my Home Screen**, or the ⋮ menu, then **Install app**.
    **iPhone:** open the address in Safari. Tap **Share**, **Add to Home Screen**, **Add**.
-2. Close the browser. Open **My Shop** from the Home Screen. It should fill the screen, with no address bar.
+2. Close the browser. Open **Nhyira** from the Home Screen. It should fill the screen, with no address bar.
 
 ## Without internet
 3. Keep the app open for about 10 seconds, then close it completely (swipe it away).
 4. Turn on **Airplane Mode** and make sure Wi-Fi is off too.
-5. Open **My Shop** again. It should open normally. Stay in Airplane Mode for steps 6 to 12.
+5. Open **Nhyira** again. It should open normally. Stay in Airplane Mode for steps 6 to 12.
 
 ## Stock and selling
 6. Add a product with a **photo from the camera**, a cost price, a selling price, a quantity and an expiry date.

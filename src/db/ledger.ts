@@ -164,7 +164,7 @@ export function saveBundle(input: BundleInput, id?: string): Promise<string> {
     check(found.every(Boolean), 'One of these items is no longer in the shop.');
     const old = id ? await db.bundles.get(id) : undefined;
     const key = id ?? uid();
-    await db.bundles.put({ id: key, name, price: input.price, parts: input.parts, soldCount: old?.soldCount ?? 0, createdAt: old?.createdAt ?? Date.now() });
+    await db.bundles.put({ id: key, name, price: input.price, parts: input.parts, createdAt: old?.createdAt ?? Date.now() });
     return key;
   });
 }

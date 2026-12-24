@@ -1,6 +1,8 @@
 import Dexie, { type EntityTable, type Table } from 'dexie';
 import type { Allocation } from '../domain/batches';
 import { dayToDate, type Day } from '../domain/dates';
+import { recorder, type ChangeRow, type Me, type Stamp } from './recorder';
+import type { Link } from '../share/engine';
 
 export type Shelf = 'active' | 'archived';
 
@@ -22,11 +24,14 @@ export interface Variant {
   label: string;
   sellPrice: number;
   lastCost: number;
-  /** cache of the batches' qtyLeft; only syncStock writes it */
+  /** worked out from the batches; only settleStock writes these four */
   stock: number;
+  /** units sold beyond what the app counted, when two phones sold the same ones: she should count again */
+  oversold: number;
   reorderAt: number;
   barcode: string;
   status: Shelf;
+  /** in how many sales */
   soldCount: number;
   lastSoldDay: Day | '';
   firstStockedDay: Day;
@@ -37,6 +42,7 @@ export interface Batch {
   variantId: string;
   productId: string;
   qtyIn: number;
+  /** the sum of its stock moves; never below 0 */
   qtyLeft: number;
   unitCost: number;
   supplierId: string;
@@ -65,7 +71,10 @@ export interface StockMove {
 
 export interface Sale {
   id: string;
+  /** counts up on each phone; shown together with `by` */
   no: number;
+  /** letter of the phone that made it; '' = the first phone */
+  by: string;
   /** a "return" has negative amounts, so totals simply add up */
   kind: 'sale' | 'return';
   status: 'done' | 'void';
@@ -100,6 +109,8 @@ export interface SaleItem {
   cost: number;
   allocations: Allocation[];
   returnedQty: number;
+  /** on a returned item: the item it was bought as */
+  refItemId: string;
   /** set when the item was sold inside a gift set */
   bundleId: string;
   bundleName: string;
@@ -196,7 +207,6 @@ export interface Bundle {
   name: string;
   price: number;
   parts: { variantId: string; qty: number }[];
-  soldCount: number;
   createdAt: number;
 }
 
@@ -252,8 +262,10 @@ export interface Settings {
   /** no backup or Home Screen reminder before this time */
   nudgeAfter: number;
 }
+/** The name before the shop had one. Phones that never chose a name may still have it saved. */
+export const OLD_NAME = 'My Cosmetics Shop';
 export const DEFAULT_SETTINGS: Settings = {
-  shopName: 'My Cosmetics Shop',
+  shopName: 'Nhyira Beauty and Care',
   currency: 'GH₵',
   onboarded: false,
   expiryNear: 30,
@@ -273,7 +285,7 @@ export interface Snapshot {
   body: string | ArrayBuffer;
 }
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 type Row = Record<string, unknown>;
 export type Rows = Record<string, Row[]>;
@@ -318,6 +330,33 @@ const V2_TABLES = [...V1_TABLES, 'expenses', 'suppliers', 'purchases', 'supplier
 /** Version 2 -> 3: only adds the closing checks. */
 export const toVersion3 = (d: Rows): Rows => ({ ...d, dayCloses: [] });
 
+const V3_TABLES = [...V2_TABLES, 'dayCloses'];
+/** Version 3 -> 4: links returns to what was bought, and makes stock equal to the sum of its movements. */
+export function toVersion4(d: Rows): Rows {
+  const saleItems = d.saleItems ?? [];
+  const sales = new Map((d.sales ?? []).map((s) => [s.id, s]));
+  const boughtAs = (i: Row) => saleItems.find((o) =>
+    Number(o.qty) > 0 && o.saleId === sales.get(i.saleId)?.refSaleId && o.variantId === i.variantId && o.bundleId === i.bundleId && o.unitPrice === i.unitPrice);
+  const moved = new Map<unknown, number>();
+  for (const m of d.stockMoves ?? []) moved.set(m.batchId, (moved.get(m.batchId) ?? 0) + Number(m.qty));
+  const missing = (d.batches ?? []).flatMap((b): Row[] => {
+    const qty = Number(b.qtyLeft) - (moved.get(b.id) ?? 0);
+    return qty ? [{
+      id: uid(), variantId: b.variantId, productId: b.productId, batchId: b.id, qty, kind: 'correction', unitCost: b.unitCost,
+      day: b.boughtOn, at: dayToDate(String(b.boughtOn)).getTime(), refId: '', note: '',
+    }] : [];
+  });
+  return {
+    ...d,
+    // Never shown, and two phones could not agree on it.
+    bundles: (d.bundles ?? []).map(({ soldCount: _, ...b }) => b),
+    variants: (d.variants ?? []).map((v) => ({ ...v, oversold: 0 })),
+    sales: (d.sales ?? []).map((s) => ({ ...s, by: '' })),
+    saleItems: saleItems.map((i) => ({ ...i, refItemId: Number(i.qty) < 0 ? (boughtAs(i)?.id ?? '') : '' })),
+    stockMoves: [...(d.stockMoves ?? []), ...missing],
+  };
+}
+
 export class ShopDB extends Dexie {
   products!: EntityTable<Product, 'id'>;
   variants!: EntityTable<Variant, 'id'>;
@@ -340,6 +379,11 @@ export class ShopDB extends Dexie {
   creditEntries!: EntityTable<CreditEntry, 'id'>;
   bundles!: EntityTable<Bundle, 'id'>;
   dayCloses!: EntityTable<DayClose, 'id'>;
+  /** changes made here that the other phones have not received yet */
+  changes!: EntityTable<ChangeRow, 'n'>;
+  stamps!: EntityTable<Stamp, 'id'>;
+  /** this phone's place in the shared shop ('me') and how to reach it ('link') */
+  syncState!: Table<Me | Link, string>;
 
   constructor(name: string) {
     super(name);
@@ -390,6 +434,22 @@ export class ShopDB extends Dexie {
         });
         await tx.table('snapshots').put({ day: 'before-update', at: Date.now(), body });
       });
+    this.version(4)
+      .stores({
+        stockMoves: 'id, variantId, productId, batchId, day', sales: 'id, day, customerId, refSaleId',
+        saleItems: 'id, saleId, productId, variantId, day, refItemId', changes: 'n, t', stamps: 'id', syncState: 'key',
+      })
+      .upgrade(async (tx) => {
+        const data: Rows = { photos: [] };
+        for (const t of V3_TABLES) if (t !== 'photos') data[t] = await tx.table(t).toArray();
+        const body = JSON.stringify({
+          app: 'cosmetics-shop', schemaVersion: 3, createdAt: new Date().toISOString(), photosIncluded: false, counts: {}, checksum: '', data,
+        });
+        await tx.table('snapshots').put({ day: 'before-update', at: Date.now(), body });
+        const next = toVersion4(data);
+        for (const t of ['bundles', 'variants', 'sales', 'saleItems', 'stockMoves']) await tx.table(t).bulkPut(next[t]!);
+      });
+    this.use(recorder);
   }
 }
 

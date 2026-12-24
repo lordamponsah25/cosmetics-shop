@@ -8,9 +8,18 @@ interface Detector {
 type DetectorClass = { new (o: { formats: string[] }): Detector; getSupportedFormats(): Promise<string[]> };
 
 /** The phone's own reader where there is one (most Android phones); otherwise the small one built into the app. */
-async function makeReader(): Promise<(video: HTMLVideoElement) => Promise<string | null>> {
-  const Native = (window as { BarcodeDetector?: DetectorClass }).BarcodeDetector;
+const nativeReader = () => (window as { BarcodeDetector?: DetectorClass }).BarcodeDetector;
+/** Square codes can only be read by phones that have their own reader. Others type the code. */
+export async function canScanQr(): Promise<boolean> {
+  return !!navigator.mediaDevices && ((await nativeReader()?.getSupportedFormats().catch(() => [])) ?? []).includes('qr_code');
+}
+async function makeReader(qr: boolean): Promise<(video: HTMLVideoElement) => Promise<string | null>> {
+  const Native = nativeReader();
   const formats = Native ? await Native.getSupportedFormats().catch(() => []) : [];
+  if (Native && qr) {
+    const detector = new Native({ formats: ['qr_code'] });
+    return async (video) => (await detector.detect(video))[0]?.rawValue ?? null;
+  }
   if (Native && formats.includes('ean_13')) {
     const detector = new Native({ formats: formats.filter((f) => ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'].includes(f)) });
     return async (video) => (await detector.detect(video))[0]?.rawValue ?? null;
@@ -28,7 +37,7 @@ async function makeReader(): Promise<(video: HTMLVideoElement) => Promise<string
 }
 
 /** The camera is on only while this sheet is open. No picture is kept. */
-export function ScanSheet({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
+export function ScanSheet({ onCode, onClose, qr = false }: { onCode: (code: string) => void; onClose: () => void; qr?: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   const [problem, setProblem] = useState('');
   const [typed, setTyped] = useState('');
@@ -59,7 +68,7 @@ export function ScanSheet({ onCode, onClose }: { onCode: (code: string) => void;
           };
           setLight({ on: false, set });
         }
-        const read = await makeReader();
+        const read = await makeReader(qr);
         const look = async () => {
           if (stopped) return;
           const code = v.videoWidth ? await read(v).catch(() => null) : null;
@@ -81,20 +90,20 @@ export function ScanSheet({ onCode, onClose }: { onCode: (code: string) => void;
     return stop;
   }, []);
   return (
-    <Sheet title="Scan barcode" onClose={onClose}>
+    <Sheet title={qr ? 'Scan the code' : 'Scan barcode'} onClose={onClose}>
       {problem ? <p class="error" role="alert">{problem}</p> : (
         <>
           <div class="camera">
             <video ref={video} playsInline muted aria-label="Camera" />
             {light && <button class="btn" aria-pressed={light.on} onClick={() => light.set(!light.on)}><Icon name="sun" /> Light</button>}
           </div>
-          <p class="center muted">Hold the barcode inside the frame, about a hand away.</p>
+          <p class="center muted">{qr ? 'Point the camera at the square on the owner’s phone.' : 'Hold the barcode inside the frame, about a hand away.'}</p>
         </>
       )}
-      <form class="row" style={{ alignItems: 'flex-end' }} onSubmit={(e) => { e.preventDefault(); if (typed.trim()) onCode(typed.trim()); }}>
+      {!qr && <form class="row" style={{ alignItems: 'flex-end' }} onSubmit={(e) => { e.preventDefault(); if (typed.trim()) onCode(typed.trim()); }}>
         <div class="grow"><Field label="Or type the numbers"><Text value={typed} onValue={setTyped} inputMode="numeric" /></Field></div>
         <button class="btn main" type="submit">Find</button>
-      </form>
+      </form>}
     </Sheet>
   );
 }

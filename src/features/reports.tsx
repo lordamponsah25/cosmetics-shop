@@ -1,11 +1,12 @@
 import { useState } from 'preact/hooks';
-import { fullName, refundSplit, returnItem, voidSale } from '../db/ops';
+import { fullName, refundSplit, returnItem, saleNumber, voidSale } from '../db/ops';
 import { expiringSoon, loadCatalog, notSelling, periodTotals, restockRows, type Item } from '../db/queries';
 import { db, type Sale, type SaleItem } from '../db/schema';
 import { addDays, showDay, showTime } from '../domain/dates';
 import { money } from '../domain/money';
-import { Badge, Chips, Empty, Icon, Photo, Sheet, Stepper, Top, ask, attempt, go, shareText, toast, useLive, useSettings, useToday } from '../ui/kit';
+import { Badge, Chips, Empty, Icon, Photo, Sheet, Stepper, Top, ask, attempt, go, shareText, toast, useLive, useLookOnly, useSettings, useToday } from '../ui/kit';
 import { Overview, TopSellers } from './profit';
+import { SyncLine, madeOn, useLink } from './phones';
 import { startTrip } from './trip';
 import { daySummary } from '../domain/summary';
 import { ExpiryBadge, PriceSheet, StockBadge, takeOffShelf } from './stock';
@@ -15,6 +16,7 @@ export function Reports({ tab = 'overview' }: { tab?: string }) {
   return (
     <main class="page">
       <Top title="Reports" />
+      <SyncLine />
       <Chips<Tab>
         label="Report" value={tab as Tab} onPick={(t) => go(`/reports/${t}`)}
         options={[['overview', 'Overview'], ['day', 'Daily sales'], ['best', 'Top Sellers'], ['low', 'Low Stock'], ['expiry', 'Expiring'], ['slow', 'Not Selling']]}
@@ -27,6 +29,8 @@ export function Reports({ tab = 'overview' }: { tab?: string }) {
 const paidBy = (s: Sale) => [s.cash && 'Cash', s.momo && 'MoMo', s.credit && (s.kind === 'return' ? 'Off credit' : 'Pay later')].filter(Boolean).join(' + ') || 'Cash';
 
 function DayReport() {
+  const lookOnly = useLookOnly();
+  const link = useLink();
   const today = useToday();
   const [picked, setPicked] = useState('');
   const day = picked || today;
@@ -73,7 +77,7 @@ function DayReport() {
             {data.totals.expenses + data.totals.losses > 0 && <Stat label="Net Profit" value={money(data.totals.netProfit)} note="After expenses" />}
           </div>
           <div class="row">
-            {day === today && <a class="btn main grow" href="#/more/closing">Close the day</a>}
+            {day === today && !lookOnly && <a class="btn main grow" href="#/more/closing">Close the day</a>}
             {data.sales.length > 0 && <button class="btn grow" onClick={share}>Share summary</button>}
           </div>
           {data.sales.length === 0 ? (
@@ -86,7 +90,7 @@ function DayReport() {
                   <button key={s.id} class="item" onClick={() => setOpen(s.id)}>
                     <span class={`grow ${s.status === 'void' ? 'void' : ''}`}>
                       <span class="bold">{mine.map((i) => `${Math.abs(i.qty)} ${fullName(i.name, i.label)}`).join(', ')}</span>
-                      <br /><span class="small muted">{showTime(s.at)} · {paidBy(s)}{s.customerName && ` · ${s.customerName}`}{s.momoNote && ` · ${s.momoNote}`}</span>
+                      <br /><span class="small muted">{showTime(s.at)} · {paidBy(s)}{madeOn(link, s.by) && ` · ${madeOn(link, s.by)}`}{!lookOnly && s.customerName && ` · ${s.customerName}`}{!lookOnly && s.momoNote && ` · ${s.momoNote}`}</span>
                     </span>
                     <span class="stack tight right">
                       <b class={`nowrap ${s.status === 'void' ? 'void' : ''}`}>{money(s.total)}</b>
@@ -109,11 +113,13 @@ const Stat = ({ label, value, note }: { label: string; value: string; note?: str
 );
 
 export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) {
+  const lookOnly = useLookOnly();
+  const link = useLink();
   const [returning, setReturning] = useState<SaleItem | null>(null);
   const data = useLive(async () => ({ sale: await db.sales.get(id), items: await db.saleItems.where('saleId').equals(id).toArray() }), [id]);
   if (!data?.sale) return null;
   const { sale, items } = data;
-  const live = sale.kind === 'sale' && sale.status === 'done';
+  const live = !lookOnly && sale.kind === 'sale' && sale.status === 'done';
   if (returning) return <ReturnSheet item={returning} onClose={onClose} />;
   const cancel = async () => {
     const yes = await ask({
@@ -124,8 +130,8 @@ export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) 
     if (yes && (await attempt(() => voidSale(id)))) { toast('Sale cancelled. Stock is back.'); onClose(); }
   };
   return (
-    <Sheet title={`${sale.kind === 'return' ? 'Return' : 'Sale'} ${sale.no}`} onClose={onClose}>
-      <p class="muted">{showDay(sale.day)} at {showTime(sale.at)}{sale.status === 'void' && ' · Cancelled'}</p>
+    <Sheet title={`${sale.kind === 'return' ? 'Return' : 'Sale'} ${saleNumber(sale)}`} onClose={onClose}>
+      <p class="muted">{showDay(sale.day)} at {showTime(sale.at)}{madeOn(link, sale.by) && ` on ${madeOn(link, sale.by)}`}{sale.status === 'void' && ' · Cancelled'}</p>
       <div class="list">
         {items.map((i) => (
           <div key={i.id} class="item wrap">
@@ -138,9 +144,9 @@ export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) 
       </div>
       <div class="row"><span class="grow">Total</span><b class="big">{money(sale.total)}</b></div>
       {sale.cash !== 0 && <div class="row"><span class="grow">Cash</span><b>{money(sale.cash)}</b></div>}
-      {sale.momo !== 0 && <div class="row"><span class="grow">MoMo{sale.momoNote && ` (${sale.momoNote})`}</span><b>{money(sale.momo)}</b></div>}
+      {sale.momo !== 0 && <div class="row"><span class="grow">MoMo{!lookOnly && sale.momoNote && ` (${sale.momoNote})`}</span><b>{money(sale.momo)}</b></div>}
       {sale.credit !== 0 && <div class="row"><span class="grow">{sale.kind === 'return' ? 'Taken off credit' : 'Pay later'}</span><b>{money(sale.credit)}</b></div>}
-      {sale.customerName && <div class="row"><span class="grow">Customer</span><b>{sale.customerName}</b></div>}
+      {!lookOnly && sale.customerName && <div class="row"><span class="grow">Customer</span><b>{sale.customerName}</b></div>}
       {live && items.every((i) => i.returnedQty === 0) && <button class="btn danger full" onClick={cancel}>Cancel this sale</button>}
     </Sheet>
   );
@@ -172,6 +178,7 @@ function ReturnSheet({ item, onClose }: { item: SaleItem; onClose: () => void })
 const nameOf = (i: Item) => fullName(i.product.name, i.variant.label);
 
 function LowStock() {
+  const lookOnly = useLookOnly();
   const today = useToday();
   const rows = useLive(() => restockRows(today), [today]);
   if (!rows) return null;
@@ -181,7 +188,7 @@ function LowStock() {
     <>
       <div class="card stack">
         <div class="row"><span class="ico orange"><Icon name="cash" /></span><span class="grow">Money needed, at your last cost prices</span><b class="big nowrap">{money(cost)}</b></div>
-        <button class="btn main full" onClick={async () => { if (await attempt(() => startTrip(rows))) go('/more/trip'); }}><Icon name="list" /> Make a market list</button>
+        {!lookOnly && <button class="btn main full" onClick={async () => { if (await attempt(() => startTrip(rows))) go('/more/trip'); }}><Icon name="list" /> Make a market list</button>}
       </div>
       <div class="list">
         {rows.map(({ item: i, daysLeft, buy }) => (
@@ -216,6 +223,7 @@ function Expiring() {
 }
 
 function NotSelling() {
+  const lookOnly = useLookOnly();
   const today = useToday();
   const [days, setDays] = useState<'30' | '60' | '90'>('30');
   const [price, setPrice] = useState<Item | null>(null);
@@ -236,10 +244,10 @@ function NotSelling() {
                   <div class="small muted">{item.variant.stock} left · {money(tiedUp)} tied up</div></div>
                 {pace === 'none' ? <Badge kind="danger" icon="warn">None sold</Badge> : <Badge kind="warn" icon="clock">Slow: {sold} sold</Badge>}
               </div>
-              <div class="row wrap">
+              {!lookOnly && <div class="row wrap">
                 <button class="btn grow" onClick={() => setPrice(item)}>Lower price</button>
                 <button class="btn grow" onClick={() => takeOffShelf({ productId: item.product.id, variantId: item.product.simple ? undefined : item.id }, nameOf(item), item.variant.stock)}>Take Off Shelf</button>
-              </div>
+              </div>}
             </section>
           ))}
         </>

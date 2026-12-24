@@ -10,7 +10,7 @@ import { isExpired } from '../domain/batches';
 import { daysBetween, showDay, showTime } from '../domain/dates';
 import { money, parseMoney, plainMoney } from '../domain/money';
 import {
-  Badge, Chips, DateText, Empty, Field, Icon, MoneyText, NO_CHOICE, NumberText, Photo, Search, Sheet, Text, Top, ask, attempt, go, toast, useHelper, useLive, useSettings, useToday,
+  Badge, Chips, DateText, Empty, Field, Icon, MoneyText, NO_CHOICE, NumberText, Photo, Search, Sheet, Text, Top, ask, attempt, go, toast, useHelper, useLive, useLookOnly, useSettings, useToday,
 } from '../ui/kit';
 import { SaleSheet } from './reports';
 import { CostHistory, SupplierFields, supplierIdOf } from './spending';
@@ -27,6 +27,7 @@ export function ExpiryBadge({ day }: { day: string }) {
 }
 
 export function StockBadge({ v }: { v: Variant }) {
+  if (v.oversold > 0) return <Badge kind="danger" icon="warn">{v.stock} left, count again</Badge>;
   if (v.stock <= 0) return <Badge kind="danger" icon="warn">None left</Badge>;
   if (isLow(v)) return <Badge kind="warn" icon="warn">{v.stock} left</Badge>;
   return <Badge kind="good" icon="check">{v.stock} left</Badge>;
@@ -38,9 +39,9 @@ export function Stock() {
   const [chip, setChip] = useState('all');
   const [limit, setLimit] = useState(40);
   const [scan, setScan] = useState(false);
-  const helper = useHelper();
+  const noAdd = [useHelper(), useLookOnly()].includes(true);
   if (!catalog) return <main class="page" />;
-  const add = !helper && <button class="btn main" onClick={() => go('/stock/new')}><Icon name="plus" /> Add product</button>;
+  const add = !noAdd && <button class="btn main" onClick={() => go('/stock/new')}><Icon name="plus" /> Add product</button>;
   if (!catalog.items.length)
     return (
       <main class="page">
@@ -141,7 +142,9 @@ function HelperProduct({ id }: { id: string }) {
 
 export const ProductPage = ({ id }: { id: string }) => (useHelper() ? <HelperProduct id={id} /> : <OwnerProduct id={id} />);
 
+/** Also the family's view, without the buttons that change something. */
 function OwnerProduct({ id }: { id: string }) {
+  const lookOnly = useLookOnly();
   const today = useToday();
   const [open, setOpen] = useState<Open>(null);
   const data = useLive(async () => {
@@ -162,7 +165,7 @@ function OwnerProduct({ id }: { id: string }) {
   const total = variants.reduce((s, v) => s + v.stock, 0);
   return (
     <main class="page">
-      <Top title={product.name} back="/stock"><a class="btn" href={`#/product/${id}/edit`}>Change</a></Top>
+      <Top title={product.name} back="/stock">{!lookOnly && <a class="btn" href={`#/product/${id}/edit`}>Change</a>}</Top>
       <div class="row">
         <Photo id={product.photoId} name={product.name} large />
         <div class="stack tight">
@@ -183,27 +186,28 @@ function OwnerProduct({ id }: { id: string }) {
               </div>
               <StockBadge v={v} />
             </div>
-            <div class="row">
+            {!lookOnly && <div class="row">
               <button class="btn main grow" onClick={() => setOpen({ kind: 'restock', variant: v })}><Icon name="plus" /> Restock</button>
               <button class="btn grow" onClick={() => setOpen({ kind: 'adjust', variant: v })}>Fix stock</button>
-            </div>
+            </div>}
+            {v.oversold > 0 && !lookOnly && <p class="error">Two phones sold more of this than the app had counted. Count the shelf, then use “Fix stock”.</p>}
             {mine.length > 0 && (
               <div>
                 <p class="small muted">Sell oldest first:</p>
                 {mine.map((b) => (
-                  <button key={b.id} class="item" style={{ padding: '0.5rem 0' }} onClick={() => setOpen({ kind: 'batch', batch: b })}>
+                  <button key={b.id} class="item" style={{ padding: '0.5rem 0' }} disabled={lookOnly} onClick={() => setOpen({ kind: 'batch', batch: b })}>
                     <span class="grow">
                       <span class="bold">{b.qtyLeft} left</span> <span class="small muted">of {b.qtyIn}, cost {money(b.unitCost)}</span>
                       <br /><span class="small muted">{b.origin === 'correction' ? 'Counted' : 'Bought'} {showDay(b.boughtOn)}{b.supplierId && ` from ${from.get(b.supplierId)}`}</span>
                     </span>
                     <ExpiryBadge day={b.expiresOn} />
-                    <Icon name="next" size={18} />
+                    {!lookOnly && <Icon name="next" size={18} />}
                   </button>
                 ))}
               </div>
             )}
-            {mine.some((b) => isExpired(b, today)) && <p class="error">Some of this has expired. Use “Fix stock” to take it out.</p>}
-            {variants.length > 1 && (
+            {!lookOnly && mine.some((b) => isExpired(b, today)) && <p class="error">Some of this has expired. Use “Fix stock” to take it out.</p>}
+            {variants.length > 1 && !lookOnly && (
               <button class="btn plain" onClick={() => takeOffShelf({ productId: id, variantId: v.id }, fullName(product.name, v.label), v.stock)}>Remove {v.label}</button>
             )}
           </section>
@@ -211,7 +215,7 @@ function OwnerProduct({ id }: { id: string }) {
       })}
       <CostHistory productId={id} />
       <History productId={id} />
-      {product.status === 'active' && (
+      {product.status === 'active' && !lookOnly && (
         <button class="btn danger full" onClick={async () => { if (await takeOffShelf({ productId: id }, product.name, total)) go('/stock'); }}>
           Remove product
         </button>

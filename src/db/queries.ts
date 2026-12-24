@@ -332,7 +332,7 @@ export async function notSelling(items: Item[], days: number, today: Day): Promi
   return out.sort((a, b) => b.tiedUp - a.tiedUp);
 }
 
-export const isLow = (v: Variant) => v.stock <= v.reorderAt;
+export const isLow = (v: Variant) => v.stock <= v.reorderAt || v.oversold > 0;
 
 export interface ExpiringBatch {
   item: Item;

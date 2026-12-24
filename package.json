@@ -7,12 +7,14 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "build:trial": "tsc --noEmit && vite build --mode trial --outDir dist-trial",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
     "dexie": "^4.4.7",
-    "preact": "^11.3.0"
+    "preact": "^11.3.0",
+    "uqr": "^0.1.3"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { makeBackup, readBackup, readSnapshot, restoreBackup, salesCsv, stockCsv, takeSnapshot, toCsv } from '../src/db/backup';
 import * as ops from '../src/db/ops';
+import { getSettings, saveSettings } from '../src/db/ops';
 import { expiringSoon, loadCatalog, notSelling, periodTotals } from '../src/db/queries';
 import { BACKUP_TABLES, db } from '../src/db/schema';
 
@@ -24,6 +25,16 @@ const everything = async () => JSON.stringify(await Promise.all(BACKUP_TABLES.ma
 
 beforeEach(async () => {
   await Promise.all(db.tables.map((t) => t.clear()));
+});
+
+describe('the shop’s name', () => {
+  it('replaces the old stand-in name, but never a name someone chose', async () => {
+    await db.settings.put({ key: 'main', value: { shopName: 'My Cosmetics Shop', onboarded: true } });
+    expect(await getSettings()).toMatchObject({ shopName: 'Nhyira Beauty and Care', onboarded: true });
+    await saveSettings({ shopName: 'Another name' });
+    expect((await getSettings()).shopName).toBe('Another name');
+    await db.settings.clear();
+  });
 });
 
 describe('sales', () => {
@@ -236,7 +247,7 @@ describe('backup', () => {
     await expect(readBackup(text.slice(0, -40))).rejects.toThrow('not a shop backup');
     await expect(readBackup('{"a":1}')).rejects.toThrow('not a backup');
     await expect(readBackup('null')).rejects.toThrow('not a backup');
-    await expect(readBackup(text.replace('"schemaVersion":3', '"schemaVersion":99'))).rejects.toThrow('newer');
+    await expect(readBackup(text.replace('"schemaVersion":4', '"schemaVersion":99'))).rejects.toThrow('newer');
     expect(await everything()).toBe(before);
   });
 

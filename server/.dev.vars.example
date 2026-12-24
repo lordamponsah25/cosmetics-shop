@@ -1,0 +1,2 @@
+# Copy to .dev.vars for testing on this computer. The real one is set on Cloudflare and never saved in this project.
+SETUP_CODE=local-test-only

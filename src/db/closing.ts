@@ -2,7 +2,7 @@
 import { localDay, showDay, showTime } from '../domain/dates';
 import { money } from '../domain/money';
 import { amount, audit, check } from './ops';
-import { db, uid, type DayClose, type Till } from './schema';
+import { db, uid, type DayClose, type MoneyMove, type Till } from './schema';
 
 export interface ClosingNow {
   last: DayClose | null;
@@ -13,6 +13,29 @@ export interface ClosingNow {
   sales: number;
 }
 
+function addUp(moves: MoneyMove[], method: 'cash' | 'momo', start: number | null): Till {
+  const t: Till = { start, sales: 0, repaid: 0, givenBack: 0, expenses: 0, suppliers: 0 };
+  for (const m of moves) {
+    if (m.method !== method) continue;
+    if (m.kind === 'sale') t.sales += m.amount;
+    else if (m.kind === 'credit') t.repaid += m.amount;
+    else if (m.kind === 'expense') t.expenses += m.amount;
+    else if (m.kind === 'supplier') t.suppliers += m.amount;
+    else t.givenBack += m.amount;
+  }
+  return t;
+}
+
+/**
+ * A sale from a phone without internet can arrive after the closing check. Its money was already in the box and
+ * counted, so it belongs to that check, never to the next one. A mistake deleted later is taken out the same way.
+ */
+export async function recheck(c: DayClose): Promise<DayClose & { late: boolean }> {
+  const moves = await db.moneyMoves.where('at').between(c.since, c.at, false, true).toArray();
+  const [cash, momo] = [addUp(moves, 'cash', c.cash.start), addUp(moves, 'momo', c.momo.start)];
+  return { ...c, cash, momo, late: tillChange(cash) !== tillChange(c.cash) || tillChange(momo) !== tillChange(c.momo) };
+}
+
 /** Everything since the last closing check, or since this morning the first time. */
 export async function closingNow(now = new Date()): Promise<ClosingNow> {
   const last = (await db.dayCloses.orderBy('at').last()) ?? null;
@@ -21,20 +44,8 @@ export async function closingNow(now = new Date()): Promise<ClosingNow> {
     db.moneyMoves.where('at').above(since).toArray(),
     db.sales.where('day').aboveOrEqual(localDay(new Date(since + 1))).filter((s) => s.at > since && s.status === 'done').toArray(),
   ]);
-  const till = (method: 'cash' | 'momo', start: number | null): Till => {
-    const t: Till = { start, sales: 0, repaid: 0, givenBack: 0, expenses: 0, suppliers: 0 };
-    for (const m of moves) {
-      if (m.method !== method) continue;
-      if (m.kind === 'sale') t.sales += m.amount;
-      else if (m.kind === 'credit') t.repaid += m.amount;
-      else if (m.kind === 'expense') t.expenses += m.amount;
-      else if (m.kind === 'supplier') t.suppliers += m.amount;
-      else t.givenBack += m.amount;
-    }
-    return t;
-  };
   return {
-    last, since, cash: till('cash', last ? last.leftCash : null), momo: till('momo', last ? last.countedMomo : null),
+    last, since, cash: addUp(moves, 'cash', last ? last.leftCash : null), momo: addUp(moves, 'momo', last ? last.countedMomo : null),
     credit: sales.reduce((s, x) => s + x.credit, 0), sales: sales.reduce((s, x) => s + x.total, 0),
   };
 }

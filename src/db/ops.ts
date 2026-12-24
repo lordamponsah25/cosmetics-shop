@@ -2,14 +2,15 @@
 // it either finishes completely or leaves everything as it was.
 import { costOf, pickBatches, sliceAllocations, type Allocation } from '../domain/batches';
 import { localDay, type Day } from '../domain/dates';
+import { ShopError } from '../domain/errors';
 import { allocate, cartTotals, money, refundFor, type CartLine, type Discount } from '../domain/money';
+import type { Me } from './recorder';
 import {
-  DEFAULT_SETTINGS, LOSS_KINDS, db, uid,
+  DEFAULT_SETTINGS, LOSS_KINDS, OLD_NAME, db, uid,
   type Batch, type LossKind, type MoneyMove, type MoveKind, type PaidWith, type Product, type Sale, type SaleItem, type Settings, type Variant,
 } from './schema';
 
-/** A problem worth showing to the owner in plain words. */
-export class ShopError extends Error {}
+export { ShopError };
 
 /** The sale needs a "yes" first. Nothing has been saved. */
 export class StockWarning extends Error {
@@ -27,25 +28,44 @@ export const fullName = (name: string, label: string) => (label ? `${name} (${la
 
 export const audit = (text: string, at = Date.now()) => db.auditLog.add({ id: uid(), at, text });
 
-async function syncStock(variantId: string, extra: Partial<Variant> = {}) {
-  const rows = await db.batches.where('variantId').equals(variantId).toArray();
-  await db.variants.update(variantId, { ...extra, stock: rows.reduce((s, b) => s + b.qtyLeft, 0) });
+/**
+ * Works out stock from the movements, the same way on every phone. Adding up instead of overwriting is what
+ * lets sales from two phones both count. Units sold beyond a batch are reported, not hidden.
+ */
+export async function settleStock(variantIds: Iterable<string>) {
+  for (const id of new Set(variantIds)) {
+    const [batches, moves] = await Promise.all([
+      db.batches.where('variantId').equals(id).toArray(), db.stockMoves.where('variantId').equals(id).toArray(),
+    ]);
+    const left = new Map<string, number>();
+    const sold = new Set<string>();
+    const cancelled = new Set<string>();
+    let lastSoldDay = '';
+    for (const m of moves) {
+      left.set(m.batchId, (left.get(m.batchId) ?? 0) + m.qty);
+      if (m.kind === 'void') cancelled.add(m.refId);
+      if (m.kind !== 'sale') continue;
+      sold.add(m.refId);
+      if (m.day > lastSoldDay) lastSoldDay = m.day;
+    }
+    let [stock, oversold] = [0, 0];
+    for (const b of batches) {
+      const sum = left.get(b.id) ?? 0;
+      const qtyLeft = Math.max(0, sum);
+      stock += qtyLeft;
+      oversold += qtyLeft - sum;
+      if (b.qtyLeft !== qtyLeft) await db.batches.update(b.id, { qtyLeft });
+    }
+    await db.variants.update(id, { stock, oversold, lastSoldDay, soldCount: [...sold].filter((s) => !cancelled.has(s)).length });
+  }
 }
+const phoneTag = async () => ((await db.syncState.get('me')) as Me | undefined)?.tag ?? '';
 
-function addMove(v: { id: string; productId: string }, a: Allocation, sign: 1 | -1, kind: MoveKind, at: Date, refId = '', note = '') {
+function addMove(v: { id: string; productId: string }, a: Allocation, sign: 1 | -1, kind: MoveKind, at: Date, refId = '', note = '', id = uid()) {
   return db.stockMoves.add({
-    id: uid(), variantId: v.id, productId: v.productId, batchId: a.batchId, qty: sign * a.qty,
+    id, variantId: v.id, productId: v.productId, batchId: a.batchId, qty: sign * a.qty,
     kind, unitCost: a.unitCost, day: localDay(at), at: at.getTime(), refId, note,
   });
-}
-
-/** Take units off batches, or put them back. Batches of a purged product are skipped. */
-async function shiftBatches(allocations: Allocation[], sign: 1 | -1) {
-  for (const a of allocations) {
-    await db.batches.where('id').equals(a.batchId).modify((b) => {
-      b.qtyLeft += sign * a.qty;
-    });
-  }
 }
 
 /** How a wholesale purchase was paid for. 'owe' = the supplier is still waiting for the money. */
@@ -77,9 +97,9 @@ async function buy(v: Variant, name: string, b: { qty: number; unitCost: number;
 }
 
 /** Move shop money. Her own money ('other') never touches the shop's cash or MoMo. */
-export async function payFrom(method: PaidWith, value: number, kind: MoneyMove['kind'], refId: string, at: Date, day = localDay(at)) {
+export async function payFrom(method: PaidWith, value: number, kind: MoneyMove['kind'], refId: string, at: Date, day = localDay(at), id = uid()) {
   if (method !== 'other' && value)
-    await db.moneyMoves.add({ id: uid(), day, at: at.getTime(), method, amount: value, kind, refId });
+    await db.moneyMoves.add({ id, day, at: at.getTime(), method, amount: value, kind, refId });
 }
 
 export async function owedBy(customerId: string): Promise<number> {
@@ -91,7 +111,8 @@ export async function owedBy(customerId: string): Promise<number> {
 
 export async function getSettings(): Promise<Settings> {
   const row = await db.settings.get('main');
-  return { ...DEFAULT_SETTINGS, ...(row?.value as Partial<Settings> | undefined) };
+  const s = { ...DEFAULT_SETTINGS, ...(row?.value as Partial<Settings> | undefined) };
+  return s.shopName === OLD_NAME ? { ...s, shopName: DEFAULT_SETTINGS.shopName } : s;
 }
 export function saveSettings(patch: Partial<Settings>) {
   return db.transaction('rw', db.settings, async () => {
@@ -178,13 +199,13 @@ async function insertVariant(productId: string, v: VariantInput, { name, simple,
   check(Number.isSafeInteger(v.qty) && v.qty >= 0, 'Enter a correct quantity.');
   const day = localDay(at);
   const row: Variant = {
-    id: uid(), productId, label: simple ? '' : v.label.trim(), sellPrice: v.sellPrice, lastCost: v.cost, stock: 0,
+    id: uid(), productId, label: simple ? '' : v.label.trim(), sellPrice: v.sellPrice, lastCost: v.cost, stock: 0, oversold: 0,
     reorderAt: v.reorderAt, barcode: v.barcode.trim(), status: 'active', soldCount: 0, lastSoldDay: '', firstStockedDay: day,
   };
   await db.variants.add(row);
   if (v.qty > 0) {
     await buy(row, name.trim(), { qty: v.qty, unitCost: v.cost, supplierId, boughtOn: day, expiresOn: v.expiresOn }, pay, at);
-    await syncStock(row.id);
+    await settleStock([row.id]);
   }
   return row.id;
 }
@@ -330,7 +351,8 @@ export function restock(variantId: string, input: RestockInput, at = new Date())
     check(input.boughtOn <= localDay(at), 'The day you bought it cannot be in the future.');
     const { pay, qty, unitCost, supplierId, boughtOn, expiresOn } = input;
     await buy(v, p.name, { qty, unitCost, supplierId, boughtOn, expiresOn }, pay, at);
-    await syncStock(variantId, { lastCost: input.unitCost });
+    await db.variants.update(variantId, { lastCost: input.unitCost });
+    await settleStock([variantId]);
   });
 }
 
@@ -361,9 +383,8 @@ export function removeStock(variantId: string, kind: LossKind | 'personal', qty:
     const rows = await db.batches.where('variantId').equals(variantId).toArray();
     const pick = pickBatches(rows, qty, localDay(at), kind === 'expired' ? 'first' : 'last');
     check(pick.short === 0, `Only ${v.stock} in stock.`);
-    await shiftBatches(pick.allocations, -1);
     for (const a of pick.allocations) await addMove(v, a, -1, kind, at, '', note);
-    await syncStock(variantId);
+    await settleStock([variantId]);
   });
 }
 
@@ -373,16 +394,20 @@ export function correctCount(variantId: string, counted: number, note = '', at =
     check(Number.isSafeInteger(counted) && counted >= 0, 'Enter how many you counted.');
     const v = await db.variants.get(variantId);
     check(v, 'This product is no longer here.');
+    // Batches that went below zero start again from nothing, so the new count is the truth.
+    for (const b of v.oversold ? await db.batches.where('variantId').equals(variantId).toArray() : []) {
+      const sum = (await db.stockMoves.where('batchId').equals(b.id).toArray()).reduce((s, m) => s + m.qty, 0);
+      if (sum < 0) await addMove(v, { batchId: b.id, qty: -sum, unitCost: b.unitCost }, 1, 'correction', at, '', note);
+    }
     const diff = counted - v.stock;
     if (diff > 0) {
       await addBatch(v, { qty: diff, unitCost: v.lastCost, boughtOn: localDay(at), origin: 'correction' }, at);
     } else if (diff < 0) {
       const rows = await db.batches.where('variantId').equals(variantId).toArray();
       const { allocations } = pickBatches(rows, -diff, localDay(at));
-      await shiftBatches(allocations, -1);
       for (const a of allocations) await addMove(v, a, -1, 'correction', at, '', note);
     }
-    await syncStock(variantId);
+    await settleStock([variantId]);
   });
 }
 
@@ -390,7 +415,7 @@ export function correctCount(variantId: string, counted: number, note = '', at =
 
 const saleTables = [
   db.sales, db.saleItems, db.products, db.variants, db.batches, db.stockMoves, db.moneyMoves, db.settings, db.auditLog,
-  db.customers, db.creditEntries, db.bundles,
+  db.customers, db.creditEntries, db.bundles, db.syncState,
 ];
 
 async function nextNo(): Promise<number> {
@@ -399,14 +424,14 @@ async function nextNo(): Promise<number> {
   return no;
 }
 
-async function moveMoney(cash: number, momo: number, kind: 'sale' | 'void' | 'refund', refId: string, at: Date) {
-  await payFrom('cash', cash, kind, refId, at);
-  await payFrom('momo', momo, kind, refId, at);
+async function moveMoney(cash: number, momo: number, kind: 'sale' | 'void' | 'refund', refId: string, at: Date, id?: string) {
+  await payFrom('cash', cash, kind, refId, at, undefined, id && `${id}:cash`);
+  await payFrom('momo', momo, kind, refId, at, undefined, id && `${id}:momo`);
 }
 
-const addCredit = (sale: Sale, kind: 'sale' | 'void' | 'return', value: number, saleId: string, at: Date, dueOn = '') =>
+const addCredit = (sale: Sale, kind: 'sale' | 'void' | 'return', value: number, saleId: string, at: Date, dueOn = '', id = uid()) =>
   db.creditEntries.add({
-    id: uid(), customerId: sale.customerId, customerName: sale.customerName, day: localDay(at), at: at.getTime(),
+    id, customerId: sale.customerId, customerName: sale.customerName, day: localDay(at), at: at.getTime(),
     kind, amount: value, method: '', saleId, dueOn, note: '',
   });
 
@@ -417,7 +442,6 @@ async function needsOf(line: CartLine, t: { discount: number; total: number }): 
     return [{ variantId: line.variantId, qty: line.qty, unitPrice: line.unitPrice, discount: t.discount, total: t.total, bundleId: '', bundleName: '' }];
   const set = await db.bundles.get(line.bundleId);
   check(set, 'One of these gift sets is no longer in the shop. Take it out and try again.');
-  await db.bundles.update(set.id, { soldCount: set.soldCount + 1 });
   const prices = (await db.variants.bulkGet(set.parts.map((p) => p.variantId))).map((v) => v?.sellPrice ?? 0);
   const normal = set.parts.map((p, i) => p.qty * prices[i]!);
   const shares = allocate(t.total, normal.some((n) => n > 0) ? normal : set.parts.map((p) => p.qty));
@@ -481,22 +505,21 @@ export function recordSale(input: SaleInput, at = new Date()): Promise<Sale> {
         const batchId = await addBatch(v, { qty: pick.short, unitCost: v.lastCost, boughtOn: day, origin: 'correction' }, at, input.id);
         pick.allocations.push({ batchId, qty: pick.short, unitCost: v.lastCost });
       }
-      await shiftBatches(pick.allocations, -1);
       for (const a of pick.allocations) await addMove(v, a, -1, 'sale', at, input.id);
       const lineCost = costOf(pick.allocations);
       cost += lineCost;
       await db.saleItems.add({
         id: uid(), saleId: input.id, productId: p.id, variantId: v.id, name: p.name, label: v.label, qty: line.qty,
         unitPrice: line.unitPrice, discount: line.discount, total: line.total, cost: lineCost,
-        allocations: pick.allocations, returnedQty: 0, bundleId: line.bundleId, bundleName: line.bundleName, day, status: 'done',
+        allocations: pick.allocations, returnedQty: 0, refItemId: '', bundleId: line.bundleId, bundleName: line.bundleName, day, status: 'done',
       });
-      await syncStock(v.id, { soldCount: v.soldCount + 1, lastSoldDay: day });
+      await settleStock([v.id]);
     }
     // Throwing here rolls back everything written above.
     if (!input.confirmed && (short.length || expired.length)) throw new StockWarning(short, expired);
 
     const sale: Sale = {
-      id: input.id, no: await nextNo(), kind: 'sale', status: 'done', at: at.getTime(), day,
+      id: input.id, no: await nextNo(), by: await phoneTag(), kind: 'sale', status: 'done', at: at.getTime(), day,
       subtotal: totals.subtotal, discount: totals.discount, total: totals.total, cost,
       cash: input.cash, momo: input.momo, credit, customerId: customer?.id ?? '', customerName: customer?.name ?? '',
       momoNote: input.momo ? (input.momoNote ?? '').trim() : '', refSaleId: '', voidedAt: 0,
@@ -508,6 +531,9 @@ export function recordSale(input: SaleInput, at = new Date()): Promise<Sale> {
   });
 }
 
+/** Two phones can both have a sale 12, so the other phones put their letter in front. */
+export const saleNumber = (s: Pick<Sale, 'no' | 'by'>) => `${s.by}${s.no}`;
+
 /** Cancel a sale: stock returns to the exact batches, and the money leaves today's cash or MoMo. */
 export function voidSale(id: string, at = new Date()) {
   return db.transaction('rw', saleTables, async () => {
@@ -518,19 +544,22 @@ export function voidSale(id: string, at = new Date()) {
     check(items.every((i) => i.returnedQty === 0), 'Some items were already returned, so this sale cannot be cancelled. Return the rest instead.');
     if (sale.credit)
       check((await owedBy(sale.customerId)) >= sale.credit, `${sale.customerName} has already paid some of this, so it cannot be cancelled. Return the items instead.`);
+    // The ids are made from the sale, so if two phones cancel it at once, it is still cancelled only once.
+    const mark = `v:${id}`;
+    // A helper's phone gets the stock back when the owner cancels its sale, but is not told about the sale itself.
+    for (const item of items) check(!(await db.stockMoves.get(`${mark}:${item.id}:0`)), 'This sale was already cancelled on another phone.');
     for (const item of items) {
-      await shiftBatches(item.allocations, 1);
       const v = await db.variants.get(item.variantId);
       if (v) {
-        for (const a of item.allocations) await addMove(v, a, 1, 'void', at, id);
-        await syncStock(v.id, { soldCount: Math.max(0, v.soldCount - 1) });
+        for (const [n, a] of item.allocations.entries()) await addMove(v, a, 1, 'void', at, id, '', `${mark}:${item.id}:${n}`);
+        await settleStock([v.id]);
       }
       await db.saleItems.update(item.id, { status: 'void' });
     }
     await db.sales.update(id, { status: 'void', voidedAt: at.getTime() });
-    await moveMoney(-sale.cash, -sale.momo, 'void', id, at);
-    if (sale.credit) await addCredit(sale, 'void', -sale.credit, id, at);
-    await audit(`Sale ${sale.no} (${money(sale.total)}) cancelled`, at.getTime());
+    await moveMoney(-sale.cash, -sale.momo, 'void', id, at, mark);
+    if (sale.credit) await addCredit(sale, 'void', -sale.credit, id, at, '', `${mark}:credit`);
+    await audit(`Sale ${saleNumber(sale)} (${money(sale.total)}) cancelled`, at.getTime());
   });
 }
 
@@ -558,14 +587,14 @@ export function returnItem(
     const back = sliceAllocations(item.allocations, item.returnedQty, qty);
     const cost = costOf(back);
     const sale: Sale = {
-      id: uid(), no: await nextNo(), kind: 'return', status: 'done', at: at.getTime(), day,
-      subtotal: -refund, discount: 0, total: -refund, cost: -cost,
+      id: uid(), no: await nextNo(), by: await phoneTag(), kind: 'return', status: 'done', at: at.getTime(), day,
+      subtotal: 0 - refund, discount: 0, total: 0 - refund, cost: 0 - cost,
       cash: refundBy === 'cash' ? 0 - giveBack : 0, momo: refundBy === 'momo' ? 0 - giveBack : 0,
       credit: 0 - offDebt, customerId: origin?.customerId ?? '', customerName: origin?.customerName ?? '',
       momoNote: '', refSaleId: item.saleId, voidedAt: 0,
     };
     const row: SaleItem = {
-      ...item, id: uid(), saleId: sale.id, qty: -qty, discount: 0, total: -refund, cost: -cost, allocations: back, returnedQty: 0, day,
+      ...item, id: uid(), saleId: sale.id, qty: -qty, discount: 0, total: 0 - refund, cost: 0 - cost, allocations: back, returnedQty: 0, refItemId: item.id, day,
     };
     await db.sales.add(sale);
     await db.saleItems.add(row);
@@ -575,10 +604,7 @@ export function returnItem(
       await addMove(ref, a, 1, 'return', at, sale.id);
       if (condition === 'damaged') await addMove(ref, a, -1, 'damaged', at, sale.id, 'Returned by customer');
     }
-    if (condition === 'good') {
-      await shiftBatches(back, 1);
-      if (await db.variants.get(item.variantId)) await syncStock(item.variantId);
-    }
+    await settleStock([item.variantId]);
     await moveMoney(sale.cash, sale.momo, 'refund', sale.id, at);
     if (offDebt) await addCredit(sale, 'return', -offDebt, item.saleId, at);
     await audit(`${qty} x ${fullName(item.name, item.label)} returned: ${[giveBack || !offDebt ? `${money(giveBack)} given back` : '', offDebt ? `${money(offDebt)} taken off credit` : ''].filter(Boolean).join(', ')}`, at.getTime());

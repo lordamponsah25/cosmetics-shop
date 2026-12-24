@@ -1,7 +1,7 @@
 import { localDay, showDay, showTime } from '../domain/dates';
 import { plainMoney } from '../domain/money';
-import { ShopError, getSettings, saveSettings } from './ops';
-import { BACKUP_TABLES, LOCK_KEY, SCHEMA_VERSION, db, toVersion2, toVersion3, type BackupTable, type Snapshot } from './schema';
+import { ShopError, getSettings, saleNumber, saveSettings } from './ops';
+import { BACKUP_TABLES, LOCK_KEY, SCHEMA_VERSION, db, toVersion2, toVersion3, toVersion4, type BackupTable, type Snapshot } from './schema';
 
 const APP = 'cosmetics-shop';
 type Row = Record<string, unknown>;
@@ -46,7 +46,8 @@ export async function makeBackup(includePhotos = true): Promise<string> {
 /** Bring data from an older app version up to date. Add one step per schema version. */
 export function upgradeBackup(data: Data, from: number): Data {
   const v2 = from < 2 ? toVersion2(data) : data;
-  return (from < 3 ? toVersion3(v2) : v2) as Data;
+  const v3 = from < 3 ? toVersion3(v2) : v2;
+  return (from < 4 ? toVersion4(v3) : v3) as Data;
 }
 
 /** Check a backup completely before anything is overwritten. */
@@ -75,6 +76,7 @@ export async function readBackup(text: string, madeByUpdate = false): Promise<Ba
 
 /** Replace everything with the backup, in one step that either finishes or changes nothing. */
 export async function restoreBackup(file: BackupFile): Promise<void> {
+  if (await db.syncState.get('me')) throw new ShopError('This phone shares its shop with other phones, so an old backup cannot replace the records.');
   await takeSnapshot('before-restore');
   // A backup is written before it is marked as saved, so its own "last backup" date is always out of date.
   const lastBackupAt = file.photosIncluded ? Date.parse(file.createdAt) || 0 : (await getSettings()).lastBackupAt;
@@ -173,7 +175,7 @@ export async function salesCsv(): Promise<string> {
     const type = s.status === 'void' ? 'Cancelled' : s.kind === 'return' ? 'Return' : 'Sale';
     // Payments appear once per sale, so adding up the column gives the right answer.
     (bySale.get(s.id) ?? []).forEach((i, n) => rows.push([
-      s.no, showDay(s.day), showTime(s.at), type, i.name, i.label, i.qty, cedis(i.unitPrice), cedis(i.discount), cedis(i.total),
+      saleNumber(s), showDay(s.day), showTime(s.at), type, i.name, i.label, i.qty, cedis(i.unitPrice), cedis(i.discount), cedis(i.total),
       cedis(i.cost), cedis(i.total - i.cost), n ? '' : cedis(s.cash), n ? '' : cedis(s.momo), n ? '' : cedis(s.credit),
       s.customerName, n ? '' : s.momoNote, i.bundleName,
     ]));

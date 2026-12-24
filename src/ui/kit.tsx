@@ -2,6 +2,7 @@ import { liveQuery } from 'dexie';
 import { createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { ShopError } from '../db/ops';
+import type { Role } from '../db/recorder';
 import { DEFAULT_SETTINGS, db, type Settings } from '../db/schema';
 import { localDay } from '../domain/dates';
 import { currency } from '../domain/money';
@@ -23,6 +24,11 @@ export const useSettings = () => useContext(SettingsContext);
 /** Someone is helping at the counter: no cost prices, suppliers or profit anywhere. */
 export const HelperContext = createContext(false);
 export const useHelper = () => useContext(HelperContext);
+/** What this phone may do in a shared shop; '' when it does not share. */
+export const RoleContext = createContext<Role | ''>('');
+export const useRole = () => useContext(RoleContext);
+/** A family phone looks at the shop and changes nothing. The records refuse it too (recorder.ts). */
+export const useLookOnly = () => useRole() === 'family';
 
 /** Today's local date; moves on at midnight or when the phone wakes up. */
 export function useToday(): string {

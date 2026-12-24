@@ -293,6 +293,9 @@ ol.list { margin: 0; padding: 0; list-style: none; }
 .keys .btn.main { color: #fff; font-size: 1.1rem; }
 dialog.lock { max-width: none; width: 100%; height: 100%; max-height: none; margin: 0; border-radius: 0; }
 dialog.lock > div { min-height: 100%; max-width: 24rem; margin: 0 auto; justify-content: center; padding-top: calc(1rem + env(safe-area-inset-top, 0px)); }
+/* A code to read aloud or copy by hand, and the same code for a camera. */
+.code { margin: 0; text-align: center; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.5rem; font-weight: 700; letter-spacing: 0.04em; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+.qr { display: block; width: 100%; max-width: 13rem; margin: 0 auto; border-radius: 0.75rem; }
 .camera { position: relative; overflow: hidden; border-radius: 1.25rem; background: #140c1a; aspect-ratio: 4 / 3; color: #fff; display: grid; place-items: center; text-align: center; }
 .camera video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .camera::after { content: ''; position: absolute; left: 8%; right: 8%; top: 30%; bottom: 30%; border: 3px solid #fff; border-radius: 1rem; box-shadow: 0 0 0 100vmax rgb(20 12 26 / 0.45); }

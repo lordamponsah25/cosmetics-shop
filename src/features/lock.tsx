@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { isPractice, leavePractice } from '../db/schema';
 import { getLock, removePin, setHelper, setPin, tryPin } from '../db/lock';
-import { Badge, Icon, Sheet, ask, attempt, copyText, createStore, go, problem, toast, useLive, useSettings } from '../ui/kit';
+import { Badge, Icon, Sheet, ask, attempt, copyText, createStore, go, problem, toast, useLive, useLookOnly, useSettings } from '../ui/kit';
 
 /** True once the PIN was entered. Starts closed each time the app opens. */
 export const openStore = createStore(false);
@@ -65,7 +65,7 @@ async function openWith(code: string): Promise<string | void> {
 }
 
 /** Covers the whole app, so a half-finished sale is still there after unlocking. */
-export function LockScreen() {
+export function LockScreen({ lookOnly }: { lookOnly: boolean }) {
   const { shopName } = useSettings();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -91,7 +91,7 @@ export function LockScreen() {
           <p class="muted">Enter your PIN</p>
         </div>
         <PinPad yes="Open" max={8} onDone={openWith} />
-        <button class="btn full" onClick={help}><Icon name="helper" /> Sell in Helper Mode</button>
+        {!lookOnly && <button class="btn full" onClick={help}><Icon name="helper" /> Sell in Helper Mode</button>}
         <p class="small muted center">Forgot your PIN? Type your 8-number rescue code instead.</p>
         {isPractice && <button class="btn plain full" onClick={() => leavePractice()}>Leave practice shop</button>}
       </div>
@@ -135,6 +135,7 @@ function NewPin({ onClose, onSaved }: { onClose: () => void; onSaved: (rescue: s
 
 export function LockPage() {
   const lock = useLive(getLock, []);
+  const lookOnly = useLookOnly();
   const [open, setOpen] = useState(false);
   const [rescue, setRescue] = useState('');
   if (!lock) return null;
@@ -156,12 +157,12 @@ export function LockPage() {
           if (await ask({ title: 'Turn off the PIN?', body: 'Anyone holding this phone can then open the app and see your profit.', yes: 'Turn off', no: 'Keep it', danger: true }) && await attempt(removePin)) toast('PIN turned off');
         }}>Turn off PIN</button>}
       </section>
-      <section class="card stack">
+      {!lookOnly && <section class="card stack">
         <div class="row"><span class="ico blue"><Icon name="helper" /></span><h2 class="grow">Helper Mode</h2></div>
         <p class="muted">For when someone else sells for you. They can sell and see stock, but not cost prices, suppliers or profit.</p>
         <button class="btn main full" disabled={!lock.pin} onClick={helper}>Turn on Helper Mode</button>
         {!lock.pin && <p class="small muted">Set a PIN first, so only you can turn it off.</p>}
-      </section>
+      </section>}
       {open && <NewPin onClose={() => setOpen(false)} onSaved={(code) => { setOpen(false); setRescue(code); }} />}
       {rescue && (
         <Sheet title="Write this down now" onClose={() => setRescue('')}>

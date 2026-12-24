@@ -8,7 +8,7 @@ import { MONTHS, addDays, daysBetween, showDay, startOfMonth, startOfWeek, type 
 import { money } from '../domain/money';
 import { changePercent } from '../domain/pace';
 import { Columns, NameBars, PartsBar, TrendLines } from '../ui/charts';
-import { Chips, DateText, Empty, Field, Icon, createStore, useLive, useSettings, useToday, type IconName } from '../ui/kit';
+import { Chips, DateText, Empty, Field, Icon, createStore, useLive, useLookOnly, useSettings, useToday, type IconName } from '../ui/kit';
 
 type Period = 'today' | '7' | 'month' | '3m' | '12m' | 'pick';
 /** Shared, so the overview and Top Sellers look at the same days. */
@@ -84,6 +84,7 @@ export function Overview() {
 
 function Numbers({ report, categories, from, to }: { report: Dashboard; categories: string[]; from: Day; to: Day }) {
   const { totals: t, before, step, buckets } = report;
+  const lookOnly = useLookOnly();
   const days = daysBetween(from, to) + 1;
   const words = { day: 'Day by day', week: 'Week by week', month: 'Month by month' }[step];
   const monthOf = (start: Day) => MONTHS[Number(start.slice(5, 7)) - 1]!;
@@ -140,7 +141,7 @@ function Numbers({ report, categories, from, to }: { report: Dashboard; categori
               <div class={`row sum net ${t.netProfit < 0 ? 'bad' : ''}`}><span class="grow">{t.netProfit < 0 ? 'Net Loss' : 'Net Profit'}</span><b class="nowrap">{money(t.netProfit)}</b></div>
             </details>
             {t.personal > 0 && <p class="small muted">Personal use: {money(t.personal)} at cost price. It is not taken off your profit.</p>}
-            <a class="btn full" href="#/more/expenses">See or add expenses</a>
+            {!lookOnly && <a class="btn full" href="#/more/expenses">See or add expenses</a>}
           </section>
           <section class="card stack">
             <h2>How customers paid</h2>
@@ -191,6 +192,7 @@ function Numbers({ report, categories, from, to }: { report: Dashboard; categori
 
 /** Only what needs her attention now. Nothing to do shows one calm line. */
 function Todo() {
+  const lookOnly = useLookOnly();
   const today = useToday();
   const { expiryNear } = useSettings();
   const list = useLive(async () => {
@@ -199,8 +201,8 @@ function Todo() {
     return ([
       [low.length, 'to restock', '#/reports/low', 'stock', 'orange'], [expiry.length, 'expiring soon', '#/reports/expiry', 'clock', 'red'],
       [slow.length, 'not selling', '#/reports/slow', 'down', 'violet'], [customers.filter((c) => c.overdue).length, 'overdue to pay', '#/customers', 'customers', 'yellow'],
-    ] as [number, string, string, IconName, string][]).filter(([n]) => n > 0);
-  }, [today, expiryNear]);
+    ] as [number, string, string, IconName, string][]).filter(([n, , href]) => n > 0 && !(lookOnly && href === '#/customers'));
+  }, [today, expiryNear, lookOnly]);
   if (!list) return null;
   if (!list.length) return <div class="card row"><span class="ico green"><Icon name="check" /></span><span class="grow">Nothing needs your attention today.</span></div>;
   return (
@@ -214,6 +216,7 @@ function Todo() {
 }
 
 function MoneyNow() {
+  const lookOnly = useLookOnly();
   const today = useToday();
   const now = useLive(async () => {
     const [shelf, customers, suppliers] = await Promise.all([shelfValue(), customerRows(today), supplierRows()]);
@@ -225,8 +228,12 @@ function MoneyNow() {
       <h2>Your shop right now</h2>
       <Line label="Stock on shelf" note="At what it cost you" value={now.shelf.cost} strong />
       <Line label="Stock on shelf" note="If you sell it all at today’s prices" value={now.shelf.retail} strong />
-      <a class="row sum" href="#/customers"><span class="grow">Customers owe you</span><b>{money(now.credit)}</b><Icon name="next" size={18} /></a>
-      <a class="row sum" href="#/more/suppliers"><span class="grow">You owe suppliers</span><b>{money(now.owed)}</b><Icon name="next" size={18} /></a>
+      {lookOnly ? <><Line label="Customers owe the shop" value={now.credit} /><Line label="The shop owes suppliers" value={now.owed} /></> : (
+        <>
+          <a class="row sum" href="#/customers"><span class="grow">Customers owe you</span><b>{money(now.credit)}</b><Icon name="next" size={18} /></a>
+          <a class="row sum" href="#/more/suppliers"><span class="grow">You owe suppliers</span><b>{money(now.owed)}</b><Icon name="next" size={18} /></a>
+        </>
+      )}
     </section>
   );
 }

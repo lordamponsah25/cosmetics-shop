@@ -2,18 +2,27 @@ import { defineConfig } from 'vitest/config';
 import preact from '@preact/preset-vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig({
+/** `--mode trial` makes the test copy (.env.trial). Its name and banner keep it apart from the real shop. */
+const trialName = {
+  name: 'trial-name',
+  transformIndexHtml: (html: string) => html
+    .replace('content="Nhyira"', 'content="TEST Shop"')
+    .replace('<title>Nhyira Beauty and Care</title>', '<title>TEST Shop</title>\n    <meta name="robots" content="noindex" />'),
+};
+
+export default defineConfig(({ mode }) => ({
   // Relative base: the same build works on Vercel and in a GitHub Pages subfolder.
   base: './',
   build: { target: ['es2020', 'safari15', 'chrome87'] },
   plugins: [
     preact(),
+    ...(mode === 'trial' ? [trialName] : []),
     VitePWA({
       // "prompt": a new version never reloads the app in the middle of a sale.
       registerType: 'prompt',
       manifest: {
-        name: 'My Cosmetics Shop',
-        short_name: 'My Shop',
+        name: mode === 'trial' ? 'TEST Shop' : 'Nhyira Beauty and Care',
+        short_name: mode === 'trial' ? 'TEST Shop' : 'Nhyira',
         description: 'Stock and sales for a small cosmetics shop. Works without internet.',
         lang: 'en-GH',
         start_url: './',
@@ -41,4 +50,4 @@ export default defineConfig({
     // Far ahead of UTC on purpose, so any UTC/local date mix-up fails the tests.
     env: { TZ: 'Pacific/Auckland' },
   },
-});
+}));

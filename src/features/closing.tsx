@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
-import { closeDay, closingNow, deleteLastClose, expectedIn, tillChange } from '../db/closing';
+import { closeDay, closingNow, deleteLastClose, expectedIn, recheck, tillChange } from '../db/closing';
 import { ShopError } from '../db/ops';
-import { db, type DayClose, type Till } from '../db/schema';
+import { db, type Till } from '../db/schema';
 import { showDay, showTime } from '../domain/dates';
 import { money, parseMoney, plainMoney } from '../domain/money';
 import { Badge, Field, Icon, MoneyText, Sheet, Text, ask, attempt, toast, useLive } from '../ui/kit';
@@ -27,13 +27,13 @@ export function Match({ counted, expected }: { counted: number; expected: number
 
 export function Closing() {
   const now = useLive(() => closingNow(), []);
-  const past = useLive(() => db.dayCloses.orderBy('at').reverse().limit(30).toArray(), []);
+  const past = useLive(async () => Promise.all((await db.dayCloses.orderBy('at').reverse().limit(30).toArray()).map(recheck)), []);
   const [start, setStart] = useState('');
   const [counted, setCounted] = useState('');
   const [left, setLeft] = useState('');
   const [momo, setMomo] = useState('');
   const [note, setNote] = useState('');
-  const [open, setOpen] = useState<DayClose | null>(null);
+  const [open, setOpen] = useState<Awaited<ReturnType<typeof recheck>> | null>(null);
   if (!now || !past) return null;
   const first = !now.last;
   const startCash = first ? (start.trim() ? parseMoney(start) : 0) : now.last!.leftCash;
@@ -109,6 +109,7 @@ export function Closing() {
             <TillLines till={open.momo} start={open.momo.start} />
             {open.countedMomo !== null && <><div class="row sum strong"><span class="grow">Balance</span><b>{money(open.countedMomo)}</b></div><Match counted={open.countedMomo} expected={expectedIn(open.momo)} /></>}
           </section>
+          {open.late && <p class="small muted">Some sales or payments changed after this check, so it was worked out again.</p>}
           {open.note && <p>{open.note}</p>}
           {open.id === past[0]!.id && <button class="btn danger full" onClick={async () => {
             if (await ask({ title: 'Delete this check?', body: 'Your sales and expenses stay the same. You can then do the check again.', yes: 'Delete', no: 'Keep it', danger: true }) && await attempt(deleteLastClose)) setOpen(null);

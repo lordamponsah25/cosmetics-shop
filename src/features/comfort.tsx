@@ -4,7 +4,7 @@ import { saveSettings } from '../db/ops';
 import { db, isPractice, type Settings } from '../db/schema';
 import { evening } from '../domain/pace';
 import { localDay, daysBetween } from '../domain/dates';
-import { Chips, Icon, attempt, go, useLive, useSettings, useToday } from '../ui/kit';
+import { Chips, Icon, attempt, go, useLive, useRole, useSettings, useToday } from '../ui/kit';
 import { isInstalled, isIos } from './install';
 
 /** Applies the look. In "evening" it waits for the next change instead of checking all the time. */
@@ -64,6 +64,7 @@ const isPhone = isIos || /Android/.test(navigator.userAgent);
 /** At most one reminder at a time, never during a sale, and "Later" means two days. */
 export function Nudge() {
   const { nudgeAfter, lastBackupAt } = useSettings();
+  const shared = useRole() !== '';
   const age = useBackupAge();
   const sales = useLive(() => db.sales.count(), []) ?? 0;
   if (isPractice || Date.now() < nudgeAfter) return null;
@@ -75,7 +76,7 @@ export function Nudge() {
       <div class="row">
         <span class={`ico ${backup ? 'yellow' : 'blue'}`}><Icon name={backup ? 'save' : 'momo'} /></span>
         <p class="grow">{backup
-          ? <><b>{age.text}.</b> Your records are only on this phone. Send a copy to someone you trust.</>
+          ? <><b>{age.text}.</b> {shared ? 'Keep an extra copy of your own.' : 'Your records are only on this phone. Send a copy to someone you trust.'}</>
           : <><b>Put the app on your Home Screen.</b> {isIos ? 'On iPhone, records in Safari can be erased after some days.' : 'It opens faster and keeps your records safer.'}</>}</p>
       </div>
       <div class="row">

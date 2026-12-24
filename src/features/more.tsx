@@ -4,14 +4,15 @@ import {
   backupName, creditCsv, downloadFile, expensesCsv, makeBackup, markBackedUp, readBackup, readSnapshot, restoreBackup, salesCsv, shareFile, stockCsv, type BackupFile,
 } from '../db/backup';
 import { ShopError, deleteNamed, fullName, purge, saveNamed, saveSettings, setShelf } from '../db/ops';
-import { db, enterPractice, isPractice, leavePractice, type Named } from '../db/schema';
+import { DEFAULT_SETTINGS, db, enterPractice, isPractice, leavePractice, type Named } from '../db/schema';
 import { localDay, showDay, showTime } from '../domain/dates';
-import { Badge, Empty, Field, Icon, NumberText, Sheet, Text, Top, ask, attempt, toast, useHelper, useLive, useSettings, useToday, type IconName } from '../ui/kit';
+import { Badge, Empty, Field, Icon, NumberText, Sheet, Text, Top, ask, attempt, toast, useHelper, useLive, useRole, useSettings, useToday, type IconName } from '../ui/kit';
 import { Closing } from './closing';
 import { Comfort, useBackupAge } from './comfort';
 import { GiftSets } from './gift-sets';
 import { InstallGuide } from './install';
 import { LeaveHelper, LockPage } from './lock';
+import { Phones, SyncLine, canShare, useLink } from './phones';
 import { Expenses, Suppliers } from './spending';
 import { Trip } from './trip';
 
@@ -23,6 +24,7 @@ const GROUPS: [string, Record<string, Page>][] = [
     trip: ['Market list', Trip, 'list', 'blue'],
   }],
   ['Your shop', {
+    phones: ['Phones that share this shop', Phones, 'momo', 'blue'],
     suppliers: ['Suppliers', Suppliers, 'truck', 'violet'],
     sets: ['Gift sets', GiftSets, 'gift', 'red'],
     lists: ['Categories & brands', Lists, 'tag', 'yellow'],
@@ -37,16 +39,24 @@ const GROUPS: [string, Record<string, Page>][] = [
   }],
 ];
 const PAGES: Record<string, Page> = Object.assign({}, ...GROUPS.map(([, pages]) => pages));
+if (!canShare) {
+  delete GROUPS[1]![1].phones;
+  delete PAGES.phones;
+}
 const HELPER_PAGES = ['look', 'install'];
+const FAMILY_PAGES = ['phones', 'look', 'lock', 'install'];
 
 export function More({ page }: { page?: string }) {
   const helper = useHelper();
-  if (page === 'backup' && !isPractice && !helper) return <Backup />;
-  if (page && PAGES[page] && (!helper || HELPER_PAGES.includes(page))) {
+  const role = useRole();
+  // The page about phones is not for someone who borrowed the owner's phone in Helper Mode.
+  const few = role === 'helper' ? ['phones', ...HELPER_PAGES] : helper ? HELPER_PAGES : role === 'family' ? FAMILY_PAGES : null;
+  if (page === 'backup' && !isPractice && !few) return <Backup />;
+  if (page && PAGES[page] && (!few || few.includes(page))) {
     const [title, Body] = PAGES[page]!;
     return <main class="page"><Top title={title} back="/more" /><Body /></main>;
   }
-  return helper ? <HelperMenu /> : <Menu />;
+  return few ? <ShortMenu pages={few} /> : <Menu />;
 }
 
 const MenuLink = ({ id }: { id: string }) => {
@@ -54,16 +64,17 @@ const MenuLink = ({ id }: { id: string }) => {
   return <a class="item" href={`#/more/${id}`}><span class={`ico ${tone}`}><Icon name={icon} size={20} /></span><span class="grow bold">{title}</span><Icon name="next" size={18} /></a>;
 };
 
-function HelperMenu() {
+function ShortMenu({ pages }: { pages: string[] }) {
   const [open, setOpen] = useState(false);
+  const shared = pages.includes('phones');
   return (
     <main class="page">
       <Top title="More" />
-      <section class="card stack">
+      {shared ? <SyncLine /> : <section class="card stack">
         <div class="row"><span class="ico blue"><Icon name="helper" /></span><span class="grow"><span class="bold">Helper Mode is on</span><br /><span class="small muted">You can sell and see stock.</span></span></div>
         <button class="btn main full" onClick={() => setOpen(true)}><Icon name="lock" /> Owner: open everything</button>
-      </section>
-      <nav class="list" aria-label="More">{HELPER_PAGES.map((id) => <MenuLink key={id} id={id} />)}</nav>
+      </section>}
+      <nav class="list" aria-label="More">{pages.map((id) => <MenuLink key={id} id={id} />)}</nav>
       {open && <LeaveHelper onClose={() => setOpen(false)} />}
     </main>
   );
@@ -106,6 +117,7 @@ function Menu() {
 // ---------- Backup ----------
 
 function Backup() {
+  const link = useLink();
   const age = useBackupAge();
   const today = useToday();
   const [found, setFound] = useState<BackupFile | null>(null);
@@ -137,14 +149,14 @@ function Backup() {
       <Top title="Backup" back="/more" />
       <section class="card stack">
         {age && <div><Badge kind={age.late ? 'warn' : 'good'} icon={age.late ? 'warn' : 'check'}>{age.text}</Badge></div>}
-        <p>Your records live only on this phone. Save a backup every week, and send one to a family member you trust.</p>
+        <p>{link ? 'Your shop is on every phone that shares it. A backup file is an extra copy that you keep yourself.' : 'Your records live only on this phone. Save a backup every week, and send one to a family member you trust.'}</p>
         <button class="btn main full" onClick={() => save(true)}>Send backup to someone</button>
         <button class="btn full" onClick={() => save(false)}><Icon name="save" /> Save to this phone</button>
         <p class="small muted">Anyone with the file can read your shop records.</p>
         {safe && safe.full > 0.8 && <p class="error">Phone storage for this app is almost full. Save a backup, then free some space.</p>}
         {safe && !safe.persisted && <p class="small muted">Tip: open the app from your Home Screen so the phone keeps your records longer.</p>}
       </section>
-      <section class="card stack">
+      {link ? <p class="card muted">While phones share this shop, an old backup cannot be put back, because it would undo what the other phones recorded. If a phone is lost, use your recovery code.</p> : <section class="card stack">
         <h2>Bring back a backup</h2>
         <label class="btn">Choose a backup file<input type="file" class="sr" onChange={(e) => { const box = e.currentTarget; void choose(box.files?.[0]); box.value = ''; }} /></label>
         {!!snapshots?.length && (
@@ -156,13 +168,13 @@ function Backup() {
                 const row = await db.snapshots.get(s.day);
                 if (row) setFound(await readSnapshot(row));
               })}>
-                <span class="grow">{s.day === 'before-restore' ? 'Before the last restore' : s.day === 'before-update' ? 'Before the app update' : showDay(s.day)}</span>
+                <span class="grow">{s.day === 'before-restore' ? 'Before the last restore' : s.day === 'before-joining' ? 'Before joining the shared shop' : s.day === 'before-update' ? 'Before the app update' : showDay(s.day)}</span>
                 <span class="small muted">{showDay(localDay(new Date(s.at)))} {showTime(s.at)}</span><Icon name="next" size={18} />
               </button>
             ))}
           </details>
         )}
-      </section>
+      </section>}
       <section class="card stack">
         <h2>Lists for Excel or Sheets</h2>
         <div class="row wrap">
@@ -214,7 +226,7 @@ function Shop() {
   const save = () => attempt(async () => {
     const [a, b] = [Number(near), Number(far)];
     if (!a || b < a) throw new ShopError('The second warning must be the same as the first, or more days.');
-    await saveSettings({ shopName: name.trim() || 'My Cosmetics Shop', currency: symbol.trim() || 'GH₵', expiryNear: a, expiryFar: b });
+    await saveSettings({ shopName: name.trim() || DEFAULT_SETTINGS.shopName, currency: symbol.trim() || 'GH₵', expiryNear: a, expiryFar: b });
     toast('Saved');
   });
   return (

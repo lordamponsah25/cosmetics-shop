@@ -1,0 +1,10 @@
+{
+  "name": "cosmetics-shop-service",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "send_metrics": false,
+  // No request logs: they would hold the phones' internet addresses.
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "SHOPS", "class_name": "Shops" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shops"] }]
+}

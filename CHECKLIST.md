@@ -21,4 +21,7 @@
 | Backup and restore | Test | Every record returns; damaged or foreign files are refused; the PIN is not in the file |
 | Reading barcodes | Test with blurred, tilted-light pictures; Browser with a pretend camera | Reads them. **Phone** step I for a real camera |
 | Readable text in light and dark | Test | WCAG AA in both |
+| Two phones sell without internet, then share | Test with a bad line; **Phone** trial on Android and iPhone ([TRIAL.md](TRIAL.md)) | Every sale counted once |
+| Roles, removing a phone, recovery code | Test and phone trial | A helper's phone never receives costs; a removed phone is emptied |
+| The sharing service, or a phone, is dishonest | Test | It cannot read records, empty a phone, or change prices |
 | Fits a 360px phone, normal and large text | Browser, 27 screens and 15 pop-up sheets | No sideways scrolling; buttons at least 48px |

@@ -1,5 +1,8 @@
 node_modules
 dist
+dist-trial
 *.local
 .DS_Store
 .claude
+.wrangler
+.dev.vars
