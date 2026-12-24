@@ -1,23 +1,25 @@
 import { useState } from 'preact/hooks';
 import { fullName, refundSplit, returnItem, voidSale } from '../db/ops';
-import { expiringSoon, isLow, loadCatalog, notSelling, periodTotals, type Item } from '../db/queries';
+import { expiringSoon, loadCatalog, notSelling, periodTotals, restockRows, type Item } from '../db/queries';
 import { db, type Sale, type SaleItem } from '../db/schema';
 import { addDays, showDay, showTime } from '../domain/dates';
 import { money } from '../domain/money';
-import { Badge, Chips, Empty, Icon, Sheet, Stepper, Top, ask, attempt, copyText, go, shareText, toast, useLive, useSettings, useToday } from '../ui/kit';
-import { Profit, TopSellers } from './profit';
+import { Badge, Chips, Empty, Icon, Photo, Sheet, Stepper, Top, ask, attempt, go, shareText, toast, useLive, useSettings, useToday } from '../ui/kit';
+import { Overview, TopSellers } from './profit';
+import { startTrip } from './trip';
+import { daySummary } from '../domain/summary';
 import { ExpiryBadge, PriceSheet, StockBadge, takeOffShelf } from './stock';
 
-type Tab = 'day' | 'profit' | 'best' | 'slow' | 'low' | 'expiry';
-export function Reports({ tab = 'day' }: { tab?: string }) {
+type Tab = 'day' | 'overview' | 'best' | 'slow' | 'low' | 'expiry';
+export function Reports({ tab = 'overview' }: { tab?: string }) {
   return (
     <main class="page">
       <Top title="Reports" />
       <Chips<Tab>
-        even label="Report" value={tab as Tab} onPick={(t) => go(`/reports/${t}`)}
-        options={[['day', 'Daily sales'], ['profit', 'Profit & trends'], ['best', 'Top Sellers'], ['low', 'Low Stock'], ['expiry', 'Expiring'], ['slow', 'Not Selling']]}
+        label="Report" value={tab as Tab} onPick={(t) => go(`/reports/${t}`)}
+        options={[['overview', 'Overview'], ['day', 'Daily sales'], ['best', 'Top Sellers'], ['low', 'Low Stock'], ['expiry', 'Expiring'], ['slow', 'Not Selling']]}
       />
-      {tab === 'profit' ? <Profit /> : tab === 'best' ? <TopSellers /> : tab === 'low' ? <LowStock /> : tab === 'expiry' ? <Expiring /> : tab === 'slow' ? <NotSelling /> : <DayReport />}
+      {tab === 'day' ? <DayReport /> : tab === 'best' ? <TopSellers /> : tab === 'low' ? <LowStock /> : tab === 'expiry' ? <Expiring /> : tab === 'slow' ? <NotSelling /> : <Overview />}
     </main>
   );
 }
@@ -28,6 +30,18 @@ function DayReport() {
   const today = useToday();
   const [picked, setPicked] = useState('');
   const day = picked || today;
+  const { shopName } = useSettings();
+  const share = async () => {
+    if (!data) return;
+    const { totals: t, items } = data;
+    const sold = new Map<string, number>();
+    for (const i of items) if (i.status === 'done') sold.set(fullName(i.name, i.label), (sold.get(fullName(i.name, i.label)) ?? 0) + i.qty);
+    const some = (v: number) => (v ? money(v) : '');
+    await shareText('Day summary', daySummary({
+      shop: shopName, day: showDay(day), count: t.count, sales: money(t.sales), cash: money(t.cash), momo: money(t.momo), credit: some(t.credit), repaid: some(t.repaid),
+      expenses: some(t.expenses), net: money(t.netProfit), top: [...sold].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '', low: (await restockRows(today)).length,
+    }));
+  };
   const [open, setOpen] = useState('');
   const data = useLive(async () => {
     const [totals, sales, items] = await Promise.all([
@@ -57,6 +71,10 @@ function DayReport() {
             {data.totals.losses > 0 && <Stat label="Testers & losses" value={money(data.totals.losses)} note="At cost price" />}
             {data.totals.personal > 0 && <Stat label="Personal use" value={money(data.totals.personal)} note="At cost price" />}
             {data.totals.expenses + data.totals.losses > 0 && <Stat label="Net Profit" value={money(data.totals.netProfit)} note="After expenses" />}
+          </div>
+          <div class="row">
+            {day === today && <a class="btn main grow" href="#/more/closing">Close the day</a>}
+            {data.sales.length > 0 && <button class="btn grow" onClick={share}>Share summary</button>}
           </div>
           {data.sales.length === 0 ? (
             <Empty title="No sales on this day"><p class="muted">Each sale you make will show here.</p></Empty>
@@ -155,29 +173,21 @@ const nameOf = (i: Item) => fullName(i.product.name, i.variant.label);
 
 function LowStock() {
   const today = useToday();
-  const items = useLive(async () => (await loadCatalog()).items.filter((i) => isLow(i.variant)).sort((a, b) => a.variant.stock - b.variant.stock), []);
-  if (!items) return null;
-  if (!items.length) return <Empty title="Nothing to restock" art="jar"><p class="muted">Products show here when only a few are left.</p></Empty>;
-  const buy = (i: Item) => Math.max(1, i.variant.reorderAt * 2 - i.variant.stock);
-  const cost = items.reduce((s, i) => s + buy(i) * i.variant.lastCost, 0);
-  const text = [
-    `Shopping list ${showDay(today)}`,
-    ...items.map((i) => `- ${buy(i)} x ${nameOf(i)} (last cost ${money(i.variant.lastCost)} each)`),
-    `About ${money(cost)} in total`,
-  ].join('\n').replace(/\u00a0/g, ' ');
+  const rows = useLive(() => restockRows(today), [today]);
+  if (!rows) return null;
+  if (!rows.length) return <Empty title="Nothing to restock" art="jar"><p class="muted">Products show here when only a few are left, or when they will soon run out.</p></Empty>;
+  const cost = rows.reduce((s, r) => s + r.buy * r.item.variant.lastCost, 0);
   return (
     <>
       <div class="card stack">
-        <div class="row"><span class="grow">Money needed, at your last cost prices</span><b class="big nowrap">{money(cost)}</b></div>
-        <div class="row">
-          <button class="btn main grow" onClick={() => shareText('Shopping list', text)}>Share list</button>
-          <button class="btn grow" onClick={() => copyText(text)}>Copy list</button>
-        </div>
+        <div class="row"><span class="ico orange"><Icon name="cash" /></span><span class="grow">Money needed, at your last cost prices</span><b class="big nowrap">{money(cost)}</b></div>
+        <button class="btn main full" onClick={async () => { if (await attempt(() => startTrip(rows))) go('/more/trip'); }}><Icon name="list" /> Make a market list</button>
       </div>
       <div class="list">
-        {items.map((i) => (
+        {rows.map(({ item: i, daysLeft, buy }) => (
           <a key={i.id} class="item" href={`#/product/${i.product.id}`}>
-            <span class="grow"><span class="bold">{nameOf(i)}</span><br /><span class="small muted">Buy about {buy(i)}</span></span>
+            <Photo id={i.product.photoId} name={i.product.name} />
+            <span class="grow"><span class="bold">{nameOf(i)}</span><br /><span class="small muted">{i.variant.stock > 0 && daysLeft !== null && `About ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'} left · `}Buy about {buy}</span></span>
             <StockBadge v={i.variant} />
           </a>
         ))}
@@ -222,7 +232,7 @@ function NotSelling() {
           {rows.map(({ item, pace, sold, tiedUp }) => (
             <section key={item.id} class="card stack">
               <div class="row">
-                <div class="grow"><a class="bold" style={{ color: 'inherit' }} href={`#/product/${item.product.id}`}>{nameOf(item)}</a>
+                <div class="grow"><a class="bold link" href={`#/product/${item.product.id}`}>{nameOf(item)}</a>
                   <div class="small muted">{item.variant.stock} left · {money(tiedUp)} tied up</div></div>
                 {pace === 'none' ? <Badge kind="danger" icon="warn">None sold</Badge> : <Badge kind="warn" icon="clock">Slow: {sold} sold</Badge>}
               </div>

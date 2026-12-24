@@ -3,14 +3,14 @@ import { deflateSync, crc32 } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-const plum = hex('#6b2346'), rose = hex('#e79a7f'), gold = hex('#f2d9b8'), cream = hex('#fbf6f0');
+const dark = hex('#2a1236'), bright = hex('#b32a6b'), rose = hex('#e79a7f'), gold = hex('#f2d9b8'), cream = hex('#fbf6f0');
 
 // x and y are on a 64 x 64 grid
 function colorAt(x, y) {
   if (x >= 26 && x < 38 && y < 28 && y >= 17 - ((x - 26) * 5) / 12) return rose;
   if (x >= 24 && x < 40 && y >= 28 && y < 36) return gold;
   if (x >= 21 && x < 43 && y >= 36 && y < 52) return cream;
-  return plum;
+  return dark.map((c, i) => c + ((bright[i] - c) * (x + y)) / 128);
 }
 function chunk(type, data) {
   const body = Buffer.concat([Buffer.from(type), data]);

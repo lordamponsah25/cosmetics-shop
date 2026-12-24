@@ -5,9 +5,15 @@ import { loadCatalog, quickPick, searchItems, type GiftSet, type Item } from '..
 import { db, uid } from '../db/schema';
 import { cartTotals, currency, money, parseMoney, plainMoney, type Discount } from '../domain/money';
 import {
-  Badge, Chips, Empty, Field, Icon, MoneyText, NO_CHOICE, NamedPicker, Search, Sheet, Stepper, Text, ask, attempt, createStore, go, toast, useLive,
+  Badge, Chips, Empty, Field, Icon, MoneyText, NO_CHOICE, NamedPicker, Photo, Search, Sheet, Stepper, Text, ask, attempt, createStore, go, toast, useHelper,
+  useLive, useToday,
 } from '../ui/kit';
+import { ScanSheet } from '../ui/scanner';
+import { sameCode } from '../domain/barcode';
+import { localDay } from '../domain/dates';
+import { Nudge } from './comfort';
 import { DuePicker } from './customers';
+import { codeStore } from './product-form';
 
 /** Anything with a price tag: one product, or a gift set. */
 interface Thing {
@@ -18,12 +24,13 @@ interface Thing {
   label: string;
   price: number;
   stock: number;
+  photoId: string;
 }
 const ofItem = (i: Item): Thing => ({
-  key: i.id, variantId: i.id, name: i.product.name, label: i.variant.label, price: i.variant.sellPrice, stock: i.variant.stock,
+  key: i.id, variantId: i.id, name: i.product.name, label: i.variant.label, price: i.variant.sellPrice, stock: i.variant.stock, photoId: i.product.photoId,
 });
 const ofSet = ({ bundle, parts, stock }: GiftSet): Thing => ({
-  key: bundle.id, variantId: '', bundleId: bundle.id, name: bundle.name, price: bundle.price, stock,
+  key: bundle.id, variantId: '', bundleId: bundle.id, name: bundle.name, price: bundle.price, stock, photoId: '',
   label: parts.map((p) => `${p.qty > 1 ? `${p.qty} ` : ''}${fullName(p.item.product.name, p.item.variant.label)}`).join(' + '),
 });
 
@@ -113,7 +120,9 @@ export function Sell() {
   const [query, setQuery] = useState('');
   const [chip, setChip] = useState('quick');
   const [limit, setLimit] = useState(30);
-  const [open, setOpen] = useState<'' | 'cart' | 'split' | 'later'>('');
+  const [open, setOpen] = useState<'' | 'cart' | 'split' | 'later' | 'scan'>('');
+  const [code, setCode] = useState({ text: '', n: 0 });
+  const helper = useHelper();
   const filled = cart.lines.length > 0;
   useEffect(() => {
     // Messages sit above the payment buttons and never cover them.
@@ -138,12 +147,35 @@ export function Sell() {
     ? [...catalog.sets.filter((s) => words.every((w) => s.bundle.name.toLowerCase().includes(w))).map(ofSet), ...searchItems(catalog.items, query).map(ofItem)]
     : chip === 'sets' ? catalog.sets.map(ofSet)
       : (chip === 'quick' ? quickPick(catalog.items, 12) : catalog.items.filter((i) => i.product.categoryId === chip)).map(ofItem);
+  const scanned = async (text: string) => {
+    setOpen('');
+    const hits = catalog.items.filter((i) => i.variant.barcode && sameCode(i.variant.barcode) === sameCode(text));
+    if (hits.length === 1) {
+      addToCart(ofItem(hits[0]!));
+      return toast(`${itemName(ofItem(hits[0]!))} added`);
+    }
+    if (hits.length) {
+      const shared = hits[0]!.variant.barcode.toLowerCase();
+      setCode({ text: shared, n: code.n + 1 });
+      setQuery(shared);
+      return toast('More than one item has this barcode. Tap the right one.');
+    }
+    if (helper) return toast('This barcode is not in the shop. Find the item by name.');
+    const yes = await ask({
+      title: 'New barcode', body: <><p>No product has the barcode <b>{text}</b> yet.</p><p>If you already sell it, open the product, tap Change, and scan it there.</p></>, yes: 'Add as a new product', no: 'Go back',
+    });
+    if (yes) {
+      codeStore.set(text);
+      go('/stock/new');
+    }
+  };
   const totals = totalsOf(cart);
   const count = cart.lines.reduce((s, l) => s + l.qty, 0);
   return (
     <main class={`page ${count ? 'has-bar' : ''}`}>
       <Top0 />
-      <Search placeholder="Find a product" onQuery={(q) => { setQuery(q); setLimit(30); }} />
+      {count === 0 && !query && !helper && <Nudge />}
+      <Search key={code.n} start={code.text} placeholder="Find a product" onQuery={(q) => { setQuery(q); setLimit(30); }} onScan={() => setOpen('scan')} />
       {!query && (
         <Chips
           label="Categories" value={chip} onPick={(c) => { setChip(c); setLimit(30); }}
@@ -157,9 +189,9 @@ export function Sell() {
           return (
             <div key={item.key} class={`tile ${qty ? 'in' : ''}`}>
               <button class="add" onClick={() => addToCart(item)} aria-label={`Add ${itemName(item)}, ${money(item.price)}${qty ? `, ${qty} in this sale` : ''}`}>
+                <span class="head"><Photo mini id={item.photoId} name={item.name} /><span class="price">{money(item.price)}</span></span>
                 <span class="bold">{item.name}</span>
                 {item.label && <span class="small muted">{item.label}</span>}
-                <span class="price">{money(item.price)}</span>
                 {!qty && <span class="small muted">{item.stock > 0 ? `${item.stock} left` : 'None left'}</span>}
               </button>
               {qty && <Stepper name={itemName(item)} qty={qty} min={0} onQty={(n) => setLine(item.key, n ? { qty: n } : null)} />}
@@ -184,6 +216,7 @@ export function Sell() {
           </div>
         </div>
       )}
+      {open === 'scan' && <ScanSheet onCode={scanned} onClose={() => setOpen('')} />}
       {open === 'cart' && count > 0 && <CartSheet onClose={() => setOpen('')} onSplit={() => setOpen('split')} onLater={() => setOpen('later')} />}
       {open === 'split' && count > 0 && <SplitSheet onClose={() => setOpen('')} />}
       {open === 'later' && count > 0 && <LaterSheet onClose={() => setOpen('')} />}
@@ -194,8 +227,15 @@ export function Sell() {
 const Top0 = () => (
   <header class="top">
     <h1 class="grow">Quick Sale</h1>
+    <TodayPill />
   </header>
 );
+function TodayPill() {
+  const today = useToday();
+  const helper = useHelper();
+  const total = useLive(async () => (await db.sales.where('day').equals(localDay()).filter((s) => s.status === 'done').toArray()).reduce((s, x) => s + x.total, 0), [today]);
+  return helper || total === undefined ? null : <a class="pill" href="#/reports/day"><small>Today</small>{money(total)}</a>;
+}
 
 function CartSheet({ onClose, onSplit, onLater }: { onClose: () => void; onSplit: () => void; onLater: () => void }) {
   const cart = cartStore.use();

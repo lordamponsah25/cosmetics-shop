@@ -1,44 +1,72 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import {
   backupName, creditCsv, downloadFile, expensesCsv, makeBackup, markBackedUp, readBackup, readSnapshot, restoreBackup, salesCsv, shareFile, stockCsv, type BackupFile,
 } from '../db/backup';
 import { ShopError, deleteNamed, fullName, purge, saveNamed, saveSettings, setShelf } from '../db/ops';
 import { db, enterPractice, isPractice, leavePractice, type Named } from '../db/schema';
-import { daysBetween, localDay, showDay, showTime } from '../domain/dates';
-import { Badge, Empty, Field, Icon, NumberText, Sheet, Text, Top, ask, attempt, toast, useLive, useSettings, useToday } from '../ui/kit';
+import { localDay, showDay, showTime } from '../domain/dates';
+import { Badge, Empty, Field, Icon, NumberText, Sheet, Text, Top, ask, attempt, toast, useHelper, useLive, useSettings, useToday, type IconName } from '../ui/kit';
+import { Closing } from './closing';
+import { Comfort, useBackupAge } from './comfort';
 import { GiftSets } from './gift-sets';
 import { InstallGuide } from './install';
+import { LeaveHelper, LockPage } from './lock';
 import { Expenses, Suppliers } from './spending';
+import { Trip } from './trip';
 
-/** null = nothing to back up yet */
-export function useBackupAge(): { text: string; late: boolean } | null {
-  const { lastBackupAt } = useSettings();
-  const today = useToday();
-  const products = useLive(() => db.products.count(), []);
-  if (!products || isPractice) return null;
-  if (!lastBackupAt) return { text: 'No backup saved yet', late: true };
-  const days = daysBetween(localDay(new Date(lastBackupAt)), today);
-  return { text: `Last backup: ${days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`}`, late: days >= 7 };
-}
-
-const PAGES = {
-  expenses: ['Expenses', Expenses],
-  suppliers: ['Suppliers', Suppliers],
-  sets: ['Gift sets', GiftSets],
-  shop: ['Shop details', Shop],
-  lists: ['Categories & brands', Lists],
-  removed: ['Removed / Past Products', Removed],
-  history: ['Changes & cancelled sales', Changes],
-  install: ['Put on Home Screen', InstallGuide],
-} as const;
+type Page = [title: string, page: () => ComponentChildren, icon: IconName, tone: string];
+const GROUPS: [string, Record<string, Page>][] = [
+  ['Every day', {
+    closing: ['Closing check', Closing, 'check', 'green'],
+    expenses: ['Expenses', Expenses, 'cash', 'orange'],
+    trip: ['Market list', Trip, 'list', 'blue'],
+  }],
+  ['Your shop', {
+    suppliers: ['Suppliers', Suppliers, 'truck', 'violet'],
+    sets: ['Gift sets', GiftSets, 'gift', 'red'],
+    lists: ['Categories & brands', Lists, 'tag', 'yellow'],
+    removed: ['Removed / Past Products', Removed, 'stock', 'blue'],
+    history: ['Changes & cancelled sales', Changes, 'clock', 'orange'],
+  }],
+  ['Comfort & safety', {
+    look: ['Text size & dark mode', Comfort, 'sun', 'yellow'],
+    lock: ['PIN & Helper Mode', LockPage, 'lock', 'violet'],
+    shop: ['Shop details', Shop, 'shop', 'red'],
+    install: ['Put on Home Screen', InstallGuide, 'momo', 'green'],
+  }],
+];
+const PAGES: Record<string, Page> = Object.assign({}, ...GROUPS.map(([, pages]) => pages));
+const HELPER_PAGES = ['look', 'install'];
 
 export function More({ page }: { page?: string }) {
-  if (page === 'backup' && !isPractice) return <Backup />;
-  if (page && page in PAGES) {
-    const [title, Page] = PAGES[page as keyof typeof PAGES];
-    return <main class="page"><Top title={title} back="/more" /><Page /></main>;
+  const helper = useHelper();
+  if (page === 'backup' && !isPractice && !helper) return <Backup />;
+  if (page && PAGES[page] && (!helper || HELPER_PAGES.includes(page))) {
+    const [title, Body] = PAGES[page]!;
+    return <main class="page"><Top title={title} back="/more" /><Body /></main>;
   }
-  return <Menu />;
+  return helper ? <HelperMenu /> : <Menu />;
+}
+
+const MenuLink = ({ id }: { id: string }) => {
+  const [title, , icon, tone] = PAGES[id]!;
+  return <a class="item" href={`#/more/${id}`}><span class={`ico ${tone}`}><Icon name={icon} size={20} /></span><span class="grow bold">{title}</span><Icon name="next" size={18} /></a>;
+};
+
+function HelperMenu() {
+  const [open, setOpen] = useState(false);
+  return (
+    <main class="page">
+      <Top title="More" />
+      <section class="card stack">
+        <div class="row"><span class="ico blue"><Icon name="helper" /></span><span class="grow"><span class="bold">Helper Mode is on</span><br /><span class="small muted">You can sell and see stock.</span></span></div>
+        <button class="btn main full" onClick={() => setOpen(true)}><Icon name="lock" /> Owner: open everything</button>
+      </section>
+      <nav class="list" aria-label="More">{HELPER_PAGES.map((id) => <MenuLink key={id} id={id} />)}</nav>
+      {open && <LeaveHelper onClose={() => setOpen(false)} />}
+    </main>
+  );
 }
 
 function Menu() {
@@ -56,18 +84,21 @@ function Menu() {
       <Top title="More" />
       {!isPractice && (
         <a class="card row" style={{ color: 'inherit', textDecoration: 'none' }} href="#/more/backup">
-          <Icon name="save" />
-          <span class="grow"><span class="bold">Save Backup</span><br /><span class="small muted">Keep your records safe if the phone is lost</span></span>
-          {age && <Badge kind={age.late ? 'warn' : 'good'} icon={age.late ? 'warn' : 'check'}>{age.text}</Badge>}
+          <span class={`ico ${age?.late ? 'yellow' : 'green'}`}><Icon name="save" /></span>
+          <span class="grow"><span class="bold">Save Backup</span><br /><span class="small muted">Keep your records safe if the phone is lost</span>
+            {age && <><br /><Badge kind={age.late ? 'warn' : 'good'} icon={age.late ? 'warn' : 'check'}>{age.text}</Badge></>}</span>
+          <Icon name="next" size={18} />
         </a>
       )}
-      <nav class="list" aria-label="More">
-        {Object.entries(PAGES).map(([key, [title]]) => (
-          <a key={key} class="item" href={`#/more/${key}`}><span class="grow bold">{title}</span><Icon name="next" size={18} /></a>
-        ))}
-        {!isPractice && <button class="item" onClick={practice}><span class="grow bold">Try Practice Data</span><Icon name="next" size={18} /></button>}
-        {isPractice && <button class="item" onClick={() => leavePractice()}><span class="grow bold">Leave and remove practice shop</span><Icon name="next" size={18} /></button>}
-      </nav>
+      {GROUPS.map(([title, pages]) => (
+        <>
+          <h2 class="group">{title}</h2>
+          <nav class="list" aria-label={title}>{Object.keys(pages).map((id) => <MenuLink key={id} id={id} />)}</nav>
+        </>
+      ))}
+      {isPractice
+        ? <button class="btn full" onClick={() => leavePractice()}>Leave and remove practice shop</button>
+        : <button class="btn full" onClick={practice}>Try Practice Data</button>}
     </main>
   );
 }
@@ -243,7 +274,7 @@ function Removed() {
     <>
       {rows.map(({ key, name, target }) => (
         <section key={key} class="card stack">
-          <a class="bold" style={{ color: 'inherit' }} href={`#/product/${target.productId}`}>{name}</a>
+          <a class="bold link" href={`#/product/${target.productId}`}>{name}</a>
           <div class="row wrap">
             <button class="btn main grow" onClick={() => attempt(async () => { await setShelf(target, 'active'); toast(`${name} is back on the shelf`); })}>Put back</button>
             <button class="btn danger grow" onClick={async () => {

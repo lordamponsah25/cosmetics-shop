@@ -200,6 +200,31 @@ export interface Bundle {
   createdAt: number;
 }
 
+/** What moved in the cash box, or on MoMo, between two closing checks. Money out is negative. */
+export interface Till {
+  /** null = not known */
+  start: number | null;
+  sales: number;
+  repaid: number;
+  givenBack: number;
+  expenses: number;
+  suppliers: number;
+}
+export interface DayClose {
+  id: string;
+  day: Day;
+  at: number;
+  since: number;
+  cash: Till;
+  momo: Till;
+  countedCash: number;
+  leftCash: number;
+  countedMomo: number | null;
+  credit: number;
+  sales: number;
+  note: string;
+}
+
 export interface Named {
   id: string;
   name: string;
@@ -222,6 +247,10 @@ export interface Settings {
   expiryNear: number;
   expiryFar: number;
   lastBackupAt: number;
+  theme: 'light' | 'dark' | 'evening';
+  textSize: 'normal' | 'large';
+  /** no backup or Home Screen reminder before this time */
+  nudgeAfter: number;
 }
 export const DEFAULT_SETTINGS: Settings = {
   shopName: 'My Cosmetics Shop',
@@ -230,7 +259,12 @@ export const DEFAULT_SETTINGS: Settings = {
   expiryNear: 30,
   expiryFar: 60,
   lastBackupAt: 0,
+  theme: 'light',
+  textSize: 'normal',
+  nudgeAfter: 0,
 };
+/** The settings row with the PIN and Helper Mode. It never leaves this phone. */
+export const LOCK_KEY = 'lock';
 
 export interface Snapshot {
   day: string;
@@ -239,7 +273,7 @@ export interface Snapshot {
   body: string | ArrayBuffer;
 }
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 type Row = Record<string, unknown>;
 export type Rows = Record<string, Row[]>;
@@ -280,6 +314,10 @@ export function toVersion2(d: Rows): Rows {
   };
 }
 
+const V2_TABLES = [...V1_TABLES, 'expenses', 'suppliers', 'purchases', 'supplierPayments', 'customers', 'creditEntries', 'bundles'];
+/** Version 2 -> 3: only adds the closing checks. */
+export const toVersion3 = (d: Rows): Rows => ({ ...d, dayCloses: [] });
+
 export class ShopDB extends Dexie {
   products!: EntityTable<Product, 'id'>;
   variants!: EntityTable<Variant, 'id'>;
@@ -301,6 +339,7 @@ export class ShopDB extends Dexie {
   customers!: EntityTable<Customer, 'id'>;
   creditEntries!: EntityTable<CreditEntry, 'id'>;
   bundles!: EntityTable<Bundle, 'id'>;
+  dayCloses!: EntityTable<DayClose, 'id'>;
 
   constructor(name: string) {
     super(name);
@@ -341,11 +380,22 @@ export class ShopDB extends Dexie {
         const next = toVersion2(data);
         for (const t of ['batches', 'sales', 'saleItems', 'suppliers', 'purchases', 'supplierPayments']) await tx.table(t).bulkPut(next[t]!);
       });
+    this.version(3)
+      .stores({ moneyMoves: 'id, day, refId, at', dayCloses: 'id, at' })
+      .upgrade(async (tx) => {
+        const data: Rows = { photos: [] };
+        for (const t of V2_TABLES) if (t !== 'photos') data[t] = await tx.table(t).toArray();
+        const body = JSON.stringify({
+          app: 'cosmetics-shop', schemaVersion: 2, createdAt: new Date().toISOString(), photosIncluded: false, counts: {}, checksum: '', data,
+        });
+        await tx.table('snapshots').put({ day: 'before-update', at: Date.now(), body });
+      });
   }
 }
 
 /** Everything in a backup. Snapshots stay on the phone. */
 export const BACKUP_TABLES = [
+  'dayCloses',
   'expenses', 'suppliers', 'purchases', 'supplierPayments', 'customers', 'creditEntries', 'bundles',
   'products', 'variants', 'categories', 'brands', 'photos', 'batches', 'stockMoves',
   'sales', 'saleItems', 'moneyMoves', 'auditLog', 'settings',

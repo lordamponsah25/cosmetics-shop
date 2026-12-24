@@ -39,6 +39,16 @@ export function deleteExpense(id: string) {
   });
 }
 
+// ---------- Market trip list ----------
+
+export interface TripItem {
+  variantId: string;
+  qty: number;
+  got: boolean;
+}
+export const getTrip = async () => ((await db.settings.get('trip'))?.value as TripItem[] | undefined) ?? [];
+export const saveTrip = (items: TripItem[]) => db.settings.put({ key: 'trip', value: items });
+
 // ---------- Suppliers ----------
 
 export type SupplierInput = Omit<Supplier, 'id'>;

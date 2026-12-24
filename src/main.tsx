@@ -1,20 +1,23 @@
 import { render } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { registerSW } from 'virtual:pwa-register';
 import { dailySnapshot } from './db/backup';
+import { getLock } from './db/lock';
 import { getSettings, saveSettings } from './db/ops';
-import { enterPractice, isPractice, leavePractice } from './db/schema';
+import { DEFAULT_SETTINGS, enterPractice, isPractice, leavePractice } from './db/schema';
 import { setCurrency } from './domain/money';
 import { CustomerPage, Customers } from './features/customers';
 import { InstallGuide, isInstalled, isIos } from './features/install';
-import { More, useBackupAge } from './features/more';
+import { useBackupAge, useLook } from './features/comfort';
+import { LockScreen, openStore, useAutoLock } from './features/lock';
+import { More } from './features/more';
 import { seedPractice } from './features/practice';
 import { ProductForm } from './features/product-form';
 import { Reports } from './features/reports';
 import { Sell, cartStore } from './features/sell';
 import { SupplierPage } from './features/spending';
 import { ProductPage, Stock } from './features/stock';
-import { AskHost, Field, Icon, SettingsContext, Text, Toast, attempt, createStore, go, useLive, useRoute, useToday, type IconName } from './ui/kit';
+import { AskHost, Field, HelperContext, Icon, SettingsContext, Text, Toast, attempt, createStore, go, useLive, useRoute, useToday, type IconName } from './ui/kit';
 import './ui/styles.css';
 
 const updateReady = createStore(false);
@@ -28,7 +31,11 @@ const TABS: [string, string, IconName][] = [
   ['more', 'More', 'more'],
 ];
 
-function Screen({ route: [first, second, third] }: { route: string[] }) {
+const HELPER_TABS = ['sell', 'stock', 'more'];
+
+function Screen({ route: [first, second, third], helper }: { route: string[]; helper: boolean }) {
+  // In Helper Mode only selling, looking at stock and a short menu exist.
+  if (helper && !(first === 'more' || (first === 'stock' && !second) || (first === 'product' && !third))) return <Sell />;
   if (first === 'stock') return second === 'new' ? <ProductForm key="new" /> : <Stock />;
   if (first === 'product' && second) return third === 'edit' ? <ProductForm key={second} id={second} /> : <ProductPage key={second} id={second} />;
   if (first === 'customers') return second ? <CustomerPage key={second} id={second} /> : <Customers />;
@@ -40,6 +47,9 @@ function Screen({ route: [first, second, third] }: { route: string[] }) {
 
 function App() {
   const settings = useLive(getSettings, []);
+  const lock = useLive(getLock, []);
+  const open = openStore.use();
+  const started = useRef(false);
   const route = useRoute();
   const today = useToday();
   const update = updateReady.use();
@@ -50,32 +60,43 @@ function App() {
     const timer = setTimeout(() => void dailySnapshot().catch(console.error), 4000);
     return () => clearTimeout(timer);
   }, [today]);
-  if (!settings) return null;
+  useLook(settings ?? DEFAULT_SETTINGS);
+  useAutoLock();
+  if (!settings || !lock) return null;
   setCurrency(settings.currency);
+  const helper = lock.helper;
+  const locked = !!lock.pin && !helper && !open;
+  // Nothing of the shop is drawn before the first unlock.
+  if (locked && !started.current) return <SettingsContext.Provider value={settings}><LockScreen /><Toast /></SettingsContext.Provider>;
+  started.current = true;
   return (
-    <SettingsContext.Provider value={settings}>
+    <SettingsContext.Provider value={settings}><HelperContext.Provider value={helper}>
+      {/* Hidden, not removed, while locked: a half-finished sale or form is still there afterwards. */}
+      <div hidden={locked}>
       {isPractice && (
         <div class="banner"><span>Practice shop. Nothing here is real.</span><button class="btn" onClick={() => leavePractice()}>Leave</button></div>
       )}
       {update && cart.lines.length === 0 && (
         <div class="banner"><span>A new version is ready.</span><button class="btn" onClick={() => updateApp(true)}>Update</button></div>
       )}
-      {settings.onboarded ? <><Screen route={route} /><Nav current={route[0] === 'product' ? 'stock' : route[0] === 'supplier' ? 'more' : route[0] ?? 'sell'} /></> : <Welcome />}
-      <Toast />
+      {settings.onboarded ? <><Screen route={route} helper={helper} /><Nav helper={helper} current={route[0] === 'product' ? 'stock' : route[0] === 'supplier' ? 'more' : route[0] ?? 'sell'} /></> : <Welcome />}
       <AskHost />
-    </SettingsContext.Provider>
+      </div>
+      <Toast />
+      {locked && <LockScreen />}
+    </HelperContext.Provider></SettingsContext.Provider>
   );
 }
 
-function Nav({ current }: { current: string }) {
+function Nav({ current, helper }: { current: string; helper: boolean }) {
   const age = useBackupAge();
   return (
     <nav class="nav" aria-label="Main">
       <div>
-        {TABS.map(([id, label, icon]) => (
+        {TABS.filter(([id]) => !helper || HELPER_TABS.includes(id)).map(([id, label, icon]) => (
           <a key={id} href={`#/${id}`} aria-current={current === id ? 'page' : undefined}>
-            <Icon name={icon} />{label}
-            {id === 'more' && age?.late && <span class="dot"><span class="sr">Backup needed</span></span>}
+            <i><Icon name={icon} size={22} /></i>{label}
+            {id === 'more' && age?.late && !helper && <span class="dot"><span class="sr">Backup needed</span></span>}
           </a>
         ))}
       </div>

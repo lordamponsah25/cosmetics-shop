@@ -2,13 +2,15 @@ import { useState } from 'preact/hooks';
 import {
   ShopError, correctCount, deleteForever, fullName, hasHistory, removeStock, restock, setPrice, setShelf, updateBatch, type PayChoice,
 } from '../db/ops';
-import { isLow, loadCatalog, searchItems, type Item } from '../db/queries';
+import { isLow, loadCatalog, paces, searchItems, type Item } from '../db/queries';
+import { sameCode } from '../domain/barcode';
+import { ScanSheet } from '../ui/scanner';
 import { db, type Batch, type LossKind, type MoveKind, type Variant } from '../db/schema';
 import { isExpired } from '../domain/batches';
 import { daysBetween, showDay, showTime } from '../domain/dates';
 import { money, parseMoney, plainMoney } from '../domain/money';
 import {
-  Badge, Chips, DateText, Empty, Field, Icon, MoneyText, NO_CHOICE, NumberText, Photo, Search, Sheet, Text, Top, ask, attempt, go, toast, useLive, useSettings, useToday,
+  Badge, Chips, DateText, Empty, Field, Icon, MoneyText, NO_CHOICE, NumberText, Photo, Search, Sheet, Text, Top, ask, attempt, go, toast, useHelper, useLive, useSettings, useToday,
 } from '../ui/kit';
 import { SaleSheet } from './reports';
 import { CostHistory, SupplierFields, supplierIdOf } from './spending';
@@ -35,8 +37,10 @@ export function Stock() {
   const [query, setQuery] = useState('');
   const [chip, setChip] = useState('all');
   const [limit, setLimit] = useState(40);
+  const [scan, setScan] = useState(false);
+  const helper = useHelper();
   if (!catalog) return <main class="page" />;
-  const add = <button class="btn main" onClick={() => go('/stock/new')}><Icon name="plus" /> Add product</button>;
+  const add = !helper && <button class="btn main" onClick={() => go('/stock/new')}><Icon name="plus" /> Add product</button>;
   if (!catalog.items.length)
     return (
       <main class="page">
@@ -53,7 +57,13 @@ export function Stock() {
   return (
     <main class="page">
       <Top title="My Stock">{add}</Top>
-      <Search placeholder="Find a product" onQuery={(q) => { setQuery(q); setLimit(40); }} />
+      <Search placeholder="Find a product" onQuery={(q) => { setQuery(q); setLimit(40); }} onScan={() => setScan(true)} />
+      {scan && <ScanSheet onClose={() => setScan(false)} onCode={(code) => {
+        setScan(false);
+        const hit = catalog.items.find((i) => i.variant.barcode && sameCode(i.variant.barcode) === sameCode(code));
+        if (hit) go(`/product/${hit.product.id}`);
+        else toast('No product has this barcode yet.');
+      }} />}
       <Chips
         label="Filter" value={chip} onPick={(c) => { setChip(c); setLimit(40); }}
         options={[
@@ -105,7 +115,33 @@ export async function takeOffShelf(target: { productId: string; variantId?: stri
 
 type Open = { kind: 'restock' | 'adjust'; variant: Variant } | { kind: 'batch'; batch: Batch } | null;
 
-export function ProductPage({ id }: { id: string }) {
+/** What a helper may see: prices, stock and expiry. */
+function HelperProduct({ id }: { id: string }) {
+  const data = useLive(async () => {
+    const product = await db.products.get(id);
+    const variants = await db.variants.where('productId').equals(id).filter((v) => v.status === 'active').toArray();
+    const batches = await db.batches.where('productId').equals(id).filter((b) => b.qtyLeft > 0).sortBy('expiresOn');
+    return { product, variants, batches };
+  }, [id]);
+  if (!data?.product) return <main class="page" />;
+  const { product, variants, batches } = data;
+  return (
+    <main class="page">
+      <Top title={product.name} back="/stock" />
+      <Photo id={product.photoId} name={product.name} large />
+      {variants.map((v) => (
+        <section key={v.id} class="card stack">
+          <div class="row"><div class="grow">{v.label && <h2>{v.label}</h2>}<div class="bold">Sells for {money(v.sellPrice)}</div></div><StockBadge v={v} /></div>
+          {batches.filter((b) => b.variantId === v.id && b.expiresOn).map((b) => <div key={b.id} class="row"><span class="grow">{b.qtyLeft} of these</span><ExpiryBadge day={b.expiresOn} /></div>)}
+        </section>
+      ))}
+    </main>
+  );
+}
+
+export const ProductPage = ({ id }: { id: string }) => (useHelper() ? <HelperProduct id={id} /> : <OwnerProduct id={id} />);
+
+function OwnerProduct({ id }: { id: string }) {
   const today = useToday();
   const [open, setOpen] = useState<Open>(null);
   const data = useLive(async () => {
@@ -117,11 +153,12 @@ export function ProductPage({ id }: { id: string }) {
       db.brands.get(product.brandId), db.categories.get(product.categoryId), db.suppliers.toArray(),
     ]);
     batches.sort((a, b) => (a.expiresOn || '9999').localeCompare(b.expiresOn || '9999') || a.boughtOn.localeCompare(b.boughtOn));
-    return { product, variants, batches, from: new Map(suppliers.map((s) => [s.id, s.name])), about: [brand?.name, category?.name].filter(Boolean).join(' · ') };
-  }, [id]);
+    const pace = await paces(variants.map((variant) => ({ id: variant.id, product, variant, text: '' })), today);
+    return { product, variants, batches, pace, from: new Map(suppliers.map((s) => [s.id, s.name])), about: [brand?.name, category?.name].filter(Boolean).join(' · ') };
+  }, [id, today]);
   if (data === undefined) return <main class="page" />;
   if (!data) return <main class="page"><Top title="Not found" back="/stock" /><p>This product is no longer here.</p></main>;
-  const { product, variants, batches, from, about } = data;
+  const { product, variants, batches, pace, from, about } = data;
   const total = variants.reduce((s, v) => s + v.stock, 0);
   return (
     <main class="page">
@@ -142,6 +179,7 @@ export function ProductPage({ id }: { id: string }) {
                 {v.label && <h2>{v.label}</h2>}
                 <div class="bold">Sells for {money(v.sellPrice)}</div>
                 <div class="small muted">Last cost {money(v.lastCost)}</div>
+                {v.stock > 0 && (pace.get(v.id)?.daysLeft ?? 999) < 90 && <div class="small muted">About {pace.get(v.id)!.daysLeft} days of stock left</div>}
               </div>
               <StockBadge v={v} />
             </div>

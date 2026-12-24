@@ -3,9 +3,13 @@ import { ShopError, addProduct, saveNamed, updateProduct, type PayChoice, type V
 import { db } from '../db/schema';
 import { money, parseMoney, plainMoney } from '../domain/money';
 import {
-  DateText, Field, Icon, MoneyText, NO_CHOICE, NamedPicker, NumberText, Photo, Text, Top, attempt, compressPhoto, go, goBack, toast, useLive, type NamedChoice,
+  DateText, Field, Icon, MoneyText, NO_CHOICE, NamedPicker, NumberText, Photo, Text, Top, attempt, compressPhoto, createStore, go, goBack, toast, useLive, type NamedChoice,
 } from '../ui/kit';
+import { ScanSheet } from '../ui/scanner';
 import { SupplierFields, supplierIdOf } from './spending';
+
+/** A barcode scanned on the Sell screen that no product has yet. */
+export const codeStore = createStore('');
 
 interface Row {
   key: number;
@@ -29,7 +33,11 @@ export function ProductForm({ id }: { id?: string }) {
   const [supplier, setSupplier] = useState<NamedChoice>(NO_CHOICE);
   const [pay, setPay] = useState<PayChoice>('other');
   const [simple, setSimple] = useState(true);
-  const [rows, setRows] = useState<Row[]>(() => [blank()]);
+  const [rows, setRows] = useState<Row[]>(() => {
+    const barcode = id ? '' : codeStore.get();
+    codeStore.set('');
+    return [{ ...blank(), barcode }];
+  });
   const [photoId, setPhotoId] = useState('');
   const [photo, setPhoto] = useState<string>();
   const [ready, setReady] = useState(!id);
@@ -157,6 +165,7 @@ export function ProductForm({ id }: { id?: string }) {
 function VariantFields({ row, simple, index, onChange, onRemove }: { row: Row; simple: boolean; index: number; onChange: (p: Partial<Row>) => void; onRemove?: () => void }) {
   const cost = parseMoney(row.cost);
   const sell = parseMoney(row.sell);
+  const [scan, setScan] = useState(false);
   return (
     <section class="card stack">
       {!simple && (
@@ -180,13 +189,15 @@ function VariantFields({ row, simple, index, onChange, onRemove }: { row: Row; s
           <Field label="Expiry (optional)"><DateText value={row.expiresOn} onValue={(expiresOn) => onChange({ expiresOn })} /></Field>
         </div>
       )}
-      <details>
+      <details open={!!row.barcode && !row.id}>
         <summary>Restock warning &amp; barcode</summary>
         <div class="two">
           <Field label="Warn me when left"><NumberText value={row.reorder} onValue={(reorder) => onChange({ reorder })} /></Field>
-          <Field label="Barcode"><Text value={row.barcode} onValue={(barcode) => onChange({ barcode })} /></Field>
+          <Field label="Barcode"><Text value={row.barcode} onValue={(barcode) => onChange({ barcode })} inputMode="numeric" /></Field>
         </div>
+        <button type="button" class="btn full" style={{ marginTop: '0.75rem' }} onClick={() => setScan(true)}><Icon name="scan" /> Scan barcode</button>
       </details>
+      {scan && <ScanSheet onCode={(barcode) => { onChange({ barcode }); setScan(false); toast('Barcode added'); }} onClose={() => setScan(false)} />}
     </section>
   );
 }

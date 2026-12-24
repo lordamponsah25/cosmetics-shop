@@ -20,6 +20,9 @@ export function useLive<T>(query: () => Promise<T>, deps: unknown[]): T | undefi
 
 export const SettingsContext = createContext<Settings>(DEFAULT_SETTINGS);
 export const useSettings = () => useContext(SettingsContext);
+/** Someone is helping at the counter: no cost prices, suppliers or profit anywhere. */
+export const HelperContext = createContext(false);
+export const useHelper = () => useContext(HelperContext);
 
 /** Today's local date; moves on at midnight or when the phone wakes up. */
 export function useToday(): string {
@@ -236,7 +239,7 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 type TextProps = { value: string; onValue: (v: string) => void; placeholder?: string; id?: string };
-export function Text({ value, onValue, ...rest }: TextProps & { maxLength?: number; inputMode?: 'tel' }) {
+export function Text({ value, onValue, ...rest }: TextProps & { maxLength?: number; inputMode?: 'tel' | 'numeric' }) {
   return <input class="input" autoComplete="off" maxLength={120} {...rest} value={value} onInput={(e) => onValue(e.currentTarget.value)} />;
 }
 export function MoneyText({ value, onValue, placeholder = '0.00', id }: TextProps) {
@@ -319,20 +322,21 @@ export function NamedPicker({ label, list, value, onValue, none = 'None' }: { la
   );
 }
 
-export function Search({ onQuery, placeholder }: { onQuery: (q: string) => void; placeholder: string }) {
+export function Search({ onQuery, placeholder, onScan, start }: { onQuery: (q: string) => void; placeholder: string; onScan?: () => void; start?: string }) {
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
   return (
-    <div class="search">
+    <div class={`search ${onScan ? 'scan' : ''}`}>
       <Icon name="search" />
       <input
-        class="input" type="search" aria-label={placeholder} placeholder={placeholder} autoComplete="off"
+        class="input" type="search" aria-label={placeholder} placeholder={placeholder} autoComplete="off" defaultValue={start}
         onInput={(e) => {
           const q = e.currentTarget.value;
           clearTimeout(timer.current);
           timer.current = window.setTimeout(() => onQuery(q), 120);
         }}
       />
+      {onScan && <button class="btn icon plain" aria-label="Scan barcode" onClick={onScan}><Icon name="scan" /></button>}
     </div>
   );
 }
@@ -341,16 +345,16 @@ export function Empty({ title, children, art = 'lipstick' }: { title: string; ch
   return (
     <div class="empty">
       <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
-        <circle cx="48" cy="48" r="46" fill="#f5e6ec" />
+        <circle cx="48" cy="48" r="46" fill="var(--plum-soft)" />
         {art === 'lipstick' ? (
           <>
             <path d="M40 42V28l14-7v21z" fill="#c4613f" />
             <path d="M37 42h20v9H37z" fill="#e8c79a" />
-            <path d="M34 51h26v22a3 3 0 0 1-3 3H37a3 3 0 0 1-3-3z" fill="#6b2346" />
+            <path d="M34 51h26v22a3 3 0 0 1-3 3H37a3 3 0 0 1-3-3z" fill="#b32a6b" />
           </>
         ) : (
           <>
-            <path d="M30 32h36v9H30z" fill="#6b2346" />
+            <path d="M30 32h36v9H30z" fill="#b32a6b" />
             <path d="M27 41h42v23a8 8 0 0 1-8 8H35a8 8 0 0 1-8-8z" fill="#c4613f" />
             <path d="M34 50h28v12H34z" fill="#fbf6f0" />
           </>
@@ -364,10 +368,12 @@ export function Empty({ title, children, art = 'lipstick' }: { title: string; ch
 
 // ---------- Photos ----------
 
-export function Photo({ id, name, large }: { id: string; name: string; large?: boolean }) {
+/** The same name always gets the same colour. */
+const toneOf = (name: string) => `var(--c${([...name].reduce((s, c) => (s * 31 + c.charCodeAt(0)) >>> 0, 7) % 7) + 1})`;
+export function Photo({ id, name, large, mini }: { id: string; name: string; large?: boolean; mini?: boolean }) {
   const src = useLive(async () => (id ? (await db.photos.get(id))?.dataUrl ?? '' : ''), [id]);
-  const cls = `photo${large ? ' large' : ''}`;
-  return src ? <img class={cls} src={src} alt="" /> : <div class={cls} aria-hidden="true">{name.trim().charAt(0).toUpperCase()}</div>;
+  const cls = `photo${large ? ' large' : mini ? ' mini' : ''}`;
+  return src ? <img class={cls} src={src} alt="" /> : <div class={cls} style={{ '--tone': toneOf(name) }} aria-hidden="true"><span style={{ position: 'relative' }}>{name.trim().charAt(0).toUpperCase()}</span></div>;
 }
 
 /** Shrinks a phone photo to a small square-ish picture (about 20-40 KB). */
@@ -412,6 +418,17 @@ const ICONS = {
   cash: 'M3 7h18v10H3zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M6 12h.01M18 12h.01',
   momo: 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2',
   camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7',
+  scan: 'M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M13.500 9v6M16 9v6',
+  up: 'M12 19V6M6 12l6-6 6 6',
+  down: 'M12 5v13M6 12l6 6 6-6',
+  lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3M12 15v2',
+  helper: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 21c0-4.500 3.500-6.500 8-6.500s8 2 8 6.500M9 18l2 2 4-4',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500L19 19M5 19l1.500-1.500M17.500 6.500L19 5',
+  truck: 'M3 6h11v10H3zM14 9h4l3 4v3h-7M7 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4M17 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
+  gift: 'M4 9h16v4H4zM6 13v7h12v-7M12 9v11M12 9c-5 0-5-5-2.500-5S12 9 12 9s0-5 2.500-5S17 9 12 9',
+  list: 'M4 7l1.500 1.500L8 5.500M4 14l1.500 1.500L8 12.500M11 7h9M11 14h9M11 20h9M5 20h1',
+  tag: 'M4 4h8l8 8-8 8-8-8zM8.500 8.500h.01',
+  shop: 'M4 10l2-6h12l2 6M4 10v10h16V10M4 10h16M10 20v-6h4v6',
   save: 'M12 4v11M7 11l5 5 5-5M5 20h14',
 } as const;
 export type IconName = keyof typeof ICONS;

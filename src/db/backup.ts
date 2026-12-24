@@ -1,7 +1,7 @@
 import { localDay, showDay, showTime } from '../domain/dates';
 import { plainMoney } from '../domain/money';
 import { ShopError, getSettings, saveSettings } from './ops';
-import { BACKUP_TABLES, SCHEMA_VERSION, db, toVersion2, type BackupTable, type Snapshot } from './schema';
+import { BACKUP_TABLES, LOCK_KEY, SCHEMA_VERSION, db, toVersion2, toVersion3, type BackupTable, type Snapshot } from './schema';
 
 const APP = 'cosmetics-shop';
 type Row = Record<string, unknown>;
@@ -28,6 +28,7 @@ export async function makeBackup(includePhotos = true): Promise<string> {
   const data = await db.transaction('r', tables, async () => {
     const out = {} as Data;
     for (const t of BACKUP_TABLES) out[t] = t === 'photos' && !includePhotos ? [] : await db.table(t).toArray();
+    out.settings = out.settings.filter((r) => r.key !== LOCK_KEY);
     return out;
   });
   const file: BackupFile = {
@@ -44,7 +45,8 @@ export async function makeBackup(includePhotos = true): Promise<string> {
 
 /** Bring data from an older app version up to date. Add one step per schema version. */
 export function upgradeBackup(data: Data, from: number): Data {
-  return from < 2 ? (toVersion2(data) as Data) : data;
+  const v2 = from < 2 ? toVersion2(data) : data;
+  return (from < 3 ? toVersion3(v2) : v2) as Data;
 }
 
 /** Check a backup completely before anything is overwritten. */
@@ -77,6 +79,7 @@ export async function restoreBackup(file: BackupFile): Promise<void> {
   // A backup is written before it is marked as saved, so its own "last backup" date is always out of date.
   const lastBackupAt = file.photosIncluded ? Date.parse(file.createdAt) || 0 : (await getSettings()).lastBackupAt;
   await db.transaction('rw', BACKUP_TABLES.map((t) => db.table(t)), async () => {
+    const lock = await db.settings.get(LOCK_KEY);
     for (const t of BACKUP_TABLES) {
       // Daily safety copies hold no photos, so the photos already on the phone stay.
       if (t === 'photos' && !file.photosIncluded) continue;
@@ -84,6 +87,9 @@ export async function restoreBackup(file: BackupFile): Promise<void> {
       await db.table(t).bulkAdd(file.data[t]);
     }
     await saveSettings({ lastBackupAt });
+    // The PIN belongs to this phone, whatever the backup says.
+    await db.settings.delete(LOCK_KEY);
+    if (lock) await db.settings.put(lock);
   });
 }
 

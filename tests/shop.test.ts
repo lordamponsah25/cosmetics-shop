@@ -236,7 +236,7 @@ describe('backup', () => {
     await expect(readBackup(text.slice(0, -40))).rejects.toThrow('not a shop backup');
     await expect(readBackup('{"a":1}')).rejects.toThrow('not a backup');
     await expect(readBackup('null')).rejects.toThrow('not a backup');
-    await expect(readBackup(text.replace('"schemaVersion":2', '"schemaVersion":99'))).rejects.toThrow('newer');
+    await expect(readBackup(text.replace('"schemaVersion":3', '"schemaVersion":99'))).rejects.toThrow('newer');
     expect(await everything()).toBe(before);
   });
 

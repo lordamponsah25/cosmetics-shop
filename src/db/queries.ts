@@ -1,6 +1,7 @@
 import { isExpired, sellingPace } from '../domain/batches';
 import { addDays, daysBetween, startOfMonth, startOfWeek, weekday, type Day } from '../domain/dates';
 import { openDebts, type Debt } from '../domain/credit';
+import { daysLeft, suggestBuy } from '../domain/pace';
 import { LOSS_KINDS, db, type Batch, type Bundle, type Customer, type Product, type Supplier, type Variant } from './schema';
 
 /** One sellable thing: a product, or one shade/size of it. */
@@ -189,6 +190,64 @@ export async function rangeReport(from: Day, to: Day): Promise<RangeReport> {
     weekdays: weekdaySales.map((s, i) => (weekdayDays[i] ? Math.round(s / weekdayDays[i]!) : 0)),
     top: [...top.values()].filter((t) => t.units > 0),
   };
+}
+
+export interface CategorySales {
+  /** '' = no category, or a product erased since */
+  id: string;
+  name: string;
+  sales: number;
+}
+export interface Dashboard extends RangeReport {
+  /** the same number of days just before, or null when the shop has no records that far back */
+  before: Totals | null;
+  categories: CategorySales[];
+}
+export async function dashboard(from: Day, to: Day): Promise<Dashboard> {
+  const days = daysBetween(from, to) + 1;
+  const [start, end] = [addDays(from, -days), addDays(from, -1)];
+  const [report, first, products, names, items] = await Promise.all([
+    rangeReport(from, to), db.sales.orderBy('day').first(), db.products.toArray(), db.categories.toArray(),
+    db.saleItems.where('day').between(from, to, true, true).filter((i) => i.status === 'done').toArray(),
+  ]);
+  // A few quiet days before the first sale are fine; a period before the shop's records is not.
+  const comparable = first && first.day <= addDays(start, Math.floor(days / 4));
+  const nameOf = new Map(names.map((c) => [c.id, c.name]));
+  const categoryOf = new Map(products.map((p) => [p.id, p.categoryId]));
+  const byCategory = new Map<string, CategorySales>();
+  for (const i of items) {
+    const known = categoryOf.get(i.productId) ?? '';
+    const id = nameOf.has(known) ? known : '';
+    const row = byCategory.get(id) ?? { id, name: nameOf.get(id) ?? 'Other', sales: 0 };
+    row.sales += i.total;
+    byCategory.set(id, row);
+  }
+  return {
+    ...report, before: comparable ? await periodTotals(start, end) : null,
+    categories: [...byCategory.values()].sort((a, b) => Number(!a.id) - Number(!b.id) || b.sales - a.sales),
+  };
+}
+
+export interface RestockRow {
+  item: Item;
+  daysLeft: number | null;
+  buy: number;
+}
+/** How fast each item sells: units over the last 30 days, or since it came into the shop. */
+export async function paces(items: Item[], today: Day): Promise<Map<string, RestockRow>> {
+  const sold = await unitsSold(addDays(today, -29));
+  return new Map(items.map((item) => {
+    const v = item.variant;
+    const window = Math.max(7, Math.min(30, daysBetween(v.firstStockedDay, today) + 1));
+    const units = sold.get(v.id) ?? 0;
+    return [v.id, { item, daysLeft: daysLeft(v.stock, units, window), buy: suggestBuy(v.stock, v.reorderAt, units, window) }];
+  }));
+}
+/** Low on stock, or gone within a week at the present pace. Most urgent first. */
+export async function restockRows(today: Day): Promise<RestockRow[]> {
+  const rows = [...(await paces((await loadCatalog()).items, today)).values()];
+  return rows.filter((r) => isLow(r.item.variant) || (r.daysLeft !== null && r.daysLeft <= 7))
+    .sort((a, b) => (a.daysLeft ?? 999) - (b.daysLeft ?? 999) || a.item.variant.stock - b.item.variant.stock);
 }
 
 /** What is on the shelf now, at what it cost and at what it would sell for. */

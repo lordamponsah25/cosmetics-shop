@@ -109,24 +109,30 @@ describe('batches', () => {
 });
 
 describe('colours', () => {
-  it('text is readable in sunlight (WCAG AA)', () => {
+  it.each([['light', ':root {'], ['dark', "[data-theme='dark'] {"]])('text is readable in the %s look (WCAG AA)', (_, start) => {
     const css = readFileSync('src/ui/styles.css', 'utf8');
+    const block = (from: string) => css.slice(css.indexOf(from), css.indexOf('}', css.indexOf(from)));
     const lum = (token: string) => {
-      const hex = new RegExp(`--${token}:\\s*#([0-9a-f]{6})`).exec(css)![1]!;
+      const find = (text: string) => new RegExp(`--${token}:\\s*#([0-9a-f]{6})`).exec(text)?.[1];
+      const hex = find(block(start)) ?? find(block(':root {'))!;
       const [r, g, b] = [0, 2, 4].map((i) => {
         const c = parseInt(hex.slice(i, i + 2), 16) / 255;
         return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
       }) as [number, number, number];
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    const pairs = [
+    const softs = ['plum-soft', 'blue-soft', 'orange-soft', 'violet-soft', 'warn-soft', 'good-soft', 'danger-soft'];
+    const pairs: [string, string, number?][] = [
       ['ink', 'bg'], ['ink', 'card'], ['muted', 'bg'], ['muted', 'card'], ['plum', 'bg'], ['plum', 'card'], ['plum', 'plum-soft'],
-      ['on-plum', 'plum'], ['on-cash', 'cash'], ['on-momo', 'momo'], ['danger', 'card'], ['danger', 'danger-soft'],
+      ['on-plum', 'plum'], ['on-cash', 'cash'], ['on-momo', 'momo'], ['danger', 'card'], ['danger', 'bg'], ['danger', 'danger-soft'],
       ['warn', 'warn-soft'], ['good', 'good-soft'], ['good', 'card'], ['muted', 'plum-soft'], ['warn', 'card'],
+      ['on-hero', 'brand'], ['on-hero', 'brand-2'], ['on-hero', 'hero'], ['hero-muted', 'hero'], ['on-hero', 'toast'],
+      ...softs.map((s): [string, string] => ['ink', s]),
+      ['field', 'card', 3], ['field', 'bg', 3], ['focus', 'bg', 3], ['hero-sales', 'hero', 3], ['hero-profit', 'hero', 3],
     ];
-    for (const [a, b] of pairs) {
-      const [x, y] = [lum(a!), lum(b!)];
-      expect((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05), `${a} on ${b}`).toBeGreaterThanOrEqual(4.5);
+    for (const [a, b, least = 4.5] of pairs) {
+      const [x, y] = [lum(a), lum(b)];
+      expect((Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05), `${a} on ${b}`).toBeGreaterThanOrEqual(least);
     }
   });
 });
