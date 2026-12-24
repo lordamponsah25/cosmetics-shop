@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
-  backupName, downloadFile, makeBackup, markBackedUp, readBackup, readSnapshot, restoreBackup, salesCsv, shareFile, stockCsv, type BackupFile,
+  backupName, creditCsv, downloadFile, expensesCsv, makeBackup, markBackedUp, readBackup, readSnapshot, restoreBackup, salesCsv, shareFile, stockCsv, type BackupFile,
 } from '../db/backup';
 import { ShopError, deleteNamed, fullName, purge, saveNamed, saveSettings, setShelf } from '../db/ops';
 import { db, enterPractice, isPractice, leavePractice, type Named } from '../db/schema';
 import { daysBetween, localDay, showDay, showTime } from '../domain/dates';
 import { Badge, Empty, Field, Icon, NumberText, Sheet, Text, Top, ask, attempt, toast, useLive, useSettings, useToday } from '../ui/kit';
+import { GiftSets } from './gift-sets';
 import { InstallGuide } from './install';
+import { Expenses, Suppliers } from './spending';
 
 /** null = nothing to back up yet */
 export function useBackupAge(): { text: string; late: boolean } | null {
@@ -20,6 +22,9 @@ export function useBackupAge(): { text: string; late: boolean } | null {
 }
 
 const PAGES = {
+  expenses: ['Expenses', Expenses],
+  suppliers: ['Suppliers', Suppliers],
+  sets: ['Gift sets', GiftSets],
   shop: ['Shop details', Shop],
   lists: ['Categories & brands', Lists],
   removed: ['Removed / Past Products', Removed],
@@ -120,7 +125,7 @@ function Backup() {
                 const row = await db.snapshots.get(s.day);
                 if (row) setFound(await readSnapshot(row));
               })}>
-                <span class="grow">{s.day === 'before-restore' ? 'Before the last restore' : showDay(s.day)}</span>
+                <span class="grow">{s.day === 'before-restore' ? 'Before the last restore' : s.day === 'before-update' ? 'Before the app update' : showDay(s.day)}</span>
                 <span class="small muted">{showDay(localDay(new Date(s.at)))} {showTime(s.at)}</span><Icon name="next" size={18} />
               </button>
             ))}
@@ -132,6 +137,8 @@ function Backup() {
         <div class="row wrap">
           <button class="btn grow" onClick={() => csv('stock', stockCsv)}>Stock list</button>
           <button class="btn grow" onClick={() => csv('sales', salesCsv)}>Sales list</button>
+          <button class="btn grow" onClick={() => csv('expenses', expensesCsv)}>Expenses</button>
+          <button class="btn grow" onClick={() => csv('customer-credit', creditCsv)}>Customer credit</button>
         </div>
       </section>
       {found && <RestoreSheet file={found} onClose={() => setFound(null)} />}
@@ -141,7 +148,7 @@ function Backup() {
 
 function RestoreSheet({ file, onClose }: { file: BackupFile; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
-  const now = useLive(async () => ({ products: await db.products.count(), sales: await db.sales.count() }), []);
+  const now = useLive(async () => ({ products: await db.products.count(), sales: await db.sales.count(), customers: await db.customers.count() }), []);
   const made = new Date(file.createdAt);
   const run = async () => {
     setBusy(true);
@@ -153,8 +160,8 @@ function RestoreSheet({ file, onClose }: { file: BackupFile; onClose: () => void
       <p>Made on <b>{showDay(localDay(made))} at {showTime(made.getTime())}</b>. The file is complete.</p>
       <div class="list">
         <div class="item bold"><span class="grow" /><span style={{ width: '5rem' }} class="right">Backup</span><span style={{ width: '5rem' }} class="right">Now</span></div>
-        {(['products', 'sales'] as const).map((k) => (
-          <div key={k} class="item"><span class="grow">{k === 'products' ? 'Products' : 'Sales'}</span>
+        {(['products', 'sales', 'customers'] as const).map((k) => (
+          <div key={k} class="item"><span class="grow">{{ products: 'Products', sales: 'Sales', customers: 'Customers' }[k]}</span>
             <span style={{ width: '5rem' }} class="right">{file.data[k].length}</span><span style={{ width: '5rem' }} class="right">{now?.[k]}</span></div>
         ))}
       </div>

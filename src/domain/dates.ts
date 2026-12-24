@@ -38,3 +38,11 @@ export function showTime(at: number): string {
   const d = new Date(at);
   return `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+
+/** 0 = Monday ... 6 = Sunday */
+export const weekday = (day: Day) => (dayToDate(day).getDay() + 6) % 7;
+export const startOfWeek = (day: Day) => addDays(day, -weekday(day));
+export const startOfMonth = (day: Day) => `${day.slice(0, 7)}-01`;
+export const endOfMonth = (day: Day) => addDays(startOfMonth(addDays(startOfMonth(day), 32)), -1);
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const monthName = (day: Day) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${day.slice(0, 4)}`;

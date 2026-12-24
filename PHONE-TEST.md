@@ -17,7 +17,7 @@ For anything that fails, note the step number, the phone model, and take a scree
 6. Add a product with a **photo from the camera**, a cost price, a selling price, a quantity and an expiry date.
 7. Use **Save & Add Another** to add a product with two shades.
 8. On **Sell**, tap a product a few times. Use **−** to take one off, then tap the number and type a different quantity. Tap **Cash**, then **Undo**. The stock should go back up.
-9. Sell two items. Tap **See sale & change**, enter the cash given, and check the change.
+9. Sell two items. Tap **Change or pay later**, enter the cash given, and check the change.
 10. Sell something with **Both**. Enter the cash part and check that the MoMo part fills in by itself. With the keyboard open, can you still reach **Save sale**? Then check that **Reports** shows the right Cash and MoMo.
 11. Typing prices: does the number keyboard open, and does it have a decimal point?
 12. Close the app completely and open it again. Everything should still be there.
@@ -26,6 +26,17 @@ For anything that fails, note the step number, the phone model, and take a scree
 13. Turn Airplane Mode off. In **More**, **Save Backup**, tap **Send backup to someone** and send it to yourself.
 14. Tap **Save to this phone**, then find the file in Downloads or Files.
 15. Make one more sale. Then choose the backup file under **Bring back a backup**. The extra sale should be gone.
+
+## Money, credit and gift sets
+Use **Try Practice Data** in More for these, so there is something to look at.
+
+- A. In **More**, **Expenses**, add a transport cost paid from shop cash. In **Reports**, **Profit & trends**, the Net Profit should drop by that amount.
+- B. On **Sell**, add an item, tap **Change or pay later**, then **Pay later (credit)**. Type a new customer, a part payment and a date, and save.
+- C. In **Customers**, open that person. Tap **Record payment** and enter part of what they owe. Check what is left.
+- D. Tap **Remind**. Does **Send by SMS** open your messages with the number and words filled in? Does **Share** offer WhatsApp? You do not need to send it.
+- E. Restock a product, choose a supplier and **Not paid yet (I owe)**. In **More**, **Suppliers**, record a part payment.
+- F. In **More**, **Gift sets**, make a set of two items. Sell it from **Gift Sets** on the Sell screen, then check that both items went down in Stock.
+- G. In **Profit & trends**, slide a finger across the chart. The day and amount above it should change, and the page should still scroll up and down.
 
 ## Comfort
 16. Read the screen outside in daylight. Is it clear?

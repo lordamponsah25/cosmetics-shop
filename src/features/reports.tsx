@@ -1,25 +1,28 @@
 import { useState } from 'preact/hooks';
-import { fullName, returnItem, voidSale } from '../db/ops';
+import { fullName, refundSplit, returnItem, voidSale } from '../db/ops';
 import { expiringSoon, isLow, loadCatalog, notSelling, periodTotals, type Item } from '../db/queries';
-import { db, type SaleItem } from '../db/schema';
+import { db, type Sale, type SaleItem } from '../db/schema';
 import { addDays, showDay, showTime } from '../domain/dates';
-import { money, refundFor } from '../domain/money';
+import { money } from '../domain/money';
 import { Badge, Chips, Empty, Icon, Sheet, Stepper, Top, ask, attempt, copyText, go, shareText, toast, useLive, useSettings, useToday } from '../ui/kit';
+import { Profit, TopSellers } from './profit';
 import { ExpiryBadge, PriceSheet, StockBadge, takeOffShelf } from './stock';
 
-type Tab = 'day' | 'slow' | 'low' | 'expiry';
+type Tab = 'day' | 'profit' | 'best' | 'slow' | 'low' | 'expiry';
 export function Reports({ tab = 'day' }: { tab?: string }) {
   return (
     <main class="page">
       <Top title="Reports" />
       <Chips<Tab>
         even label="Report" value={tab as Tab} onPick={(t) => go(`/reports/${t}`)}
-        options={[['day', 'Daily sales'], ['low', 'Low Stock'], ['expiry', 'Expiring'], ['slow', 'Not Selling']]}
+        options={[['day', 'Daily sales'], ['profit', 'Profit & trends'], ['best', 'Top Sellers'], ['low', 'Low Stock'], ['expiry', 'Expiring'], ['slow', 'Not Selling']]}
       />
-      {tab === 'low' ? <LowStock /> : tab === 'expiry' ? <Expiring /> : tab === 'slow' ? <NotSelling /> : <DayReport />}
+      {tab === 'profit' ? <Profit /> : tab === 'best' ? <TopSellers /> : tab === 'low' ? <LowStock /> : tab === 'expiry' ? <Expiring /> : tab === 'slow' ? <NotSelling /> : <DayReport />}
     </main>
   );
 }
+
+const paidBy = (s: Sale) => [s.cash && 'Cash', s.momo && 'MoMo', s.credit && (s.kind === 'return' ? 'Off credit' : 'Pay later')].filter(Boolean).join(' + ') || 'Cash';
 
 function DayReport() {
   const today = useToday();
@@ -45,11 +48,15 @@ function DayReport() {
         <>
           <div class="stats">
             <Stat label="Total sales" value={money(data.totals.sales)} note={`${data.totals.count} ${data.totals.count === 1 ? 'sale' : 'sales'}`} />
-            <Stat label="Profit on sales" value={money(data.totals.grossProfit)} note="Sales minus cost price" />
+            <Stat label="Gross Profit" value={money(data.totals.grossProfit)} note="Sales minus cost price" />
             <Stat label="Cash" value={money(data.totals.cash)} />
             <Stat label="MoMo" value={money(data.totals.momo)} />
+            {data.totals.credit !== 0 && <Stat label="Pay later" value={money(data.totals.credit)} note="Sold on credit" />}
+            {data.totals.repaid > 0 && <Stat label="Old credit paid" value={money(data.totals.repaid)} note="Cash and MoMo received" />}
+            {data.totals.expenses > 0 && <Stat label="Expenses" value={money(data.totals.expenses)} />}
             {data.totals.losses > 0 && <Stat label="Testers & losses" value={money(data.totals.losses)} note="At cost price" />}
             {data.totals.personal > 0 && <Stat label="Personal use" value={money(data.totals.personal)} note="At cost price" />}
+            {data.totals.expenses + data.totals.losses > 0 && <Stat label="Net Profit" value={money(data.totals.netProfit)} note="After expenses" />}
           </div>
           {data.sales.length === 0 ? (
             <Empty title="No sales on this day"><p class="muted">Each sale you make will show here.</p></Empty>
@@ -61,7 +68,7 @@ function DayReport() {
                   <button key={s.id} class="item" onClick={() => setOpen(s.id)}>
                     <span class={`grow ${s.status === 'void' ? 'void' : ''}`}>
                       <span class="bold">{mine.map((i) => `${Math.abs(i.qty)} ${fullName(i.name, i.label)}`).join(', ')}</span>
-                      <br /><span class="small muted">{showTime(s.at)} · {s.cash && s.momo ? 'Cash + MoMo' : s.momo ? 'MoMo' : 'Cash'}{s.momoNote && ` · ${s.momoNote}`}</span>
+                      <br /><span class="small muted">{showTime(s.at)} · {paidBy(s)}{s.customerName && ` · ${s.customerName}`}{s.momoNote && ` · ${s.momoNote}`}</span>
                     </span>
                     <span class="stack tight right">
                       <b class={`nowrap ${s.status === 'void' ? 'void' : ''}`}>{money(s.total)}</b>
@@ -93,7 +100,7 @@ export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) 
   const cancel = async () => {
     const yes = await ask({
       title: 'Cancel this sale?',
-      body: `The items go back into stock, and ${money(sale.total)} is taken off your cash or MoMo. The sale stays in the list, marked as cancelled.`,
+      body: `The items go back into stock. ${sale.cash + sale.momo ? `${money(sale.cash + sale.momo)} is taken off your cash or MoMo. ` : ''}${sale.credit ? `${sale.customerName} no longer owes ${money(sale.credit)} for it. ` : ''}The sale stays in the list, marked as cancelled.`,
       yes: 'Cancel the sale', no: 'Keep it', danger: true,
     });
     if (yes && (await attempt(() => voidSale(id)))) { toast('Sale cancelled. Stock is back.'); onClose(); }
@@ -105,7 +112,7 @@ export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) 
         {items.map((i) => (
           <div key={i.id} class="item wrap">
             <span class="grow"><span class="bold">{Math.abs(i.qty)} × {fullName(i.name, i.label)}</span><br />
-              <span class="small muted">{money(i.unitPrice)} each{i.discount > 0 && `, ${money(i.discount)} off`}{i.returnedQty > 0 && ` · ${i.returnedQty} returned`}</span></span>
+              <span class="small muted">{money(i.unitPrice)} each{i.discount > 0 && `, ${money(i.discount)} off`}{i.returnedQty > 0 && ` · ${i.returnedQty} returned`}{i.bundleName && ` · in ${i.bundleName}`}</span></span>
             <b class="nowrap">{money(i.total)}</b>
             {live && i.returnedQty < i.qty && <button class="btn" onClick={() => setReturning(i)}>Return</button>}
           </div>
@@ -114,6 +121,8 @@ export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) 
       <div class="row"><span class="grow">Total</span><b class="big">{money(sale.total)}</b></div>
       {sale.cash !== 0 && <div class="row"><span class="grow">Cash</span><b>{money(sale.cash)}</b></div>}
       {sale.momo !== 0 && <div class="row"><span class="grow">MoMo{sale.momoNote && ` (${sale.momoNote})`}</span><b>{money(sale.momo)}</b></div>}
+      {sale.credit !== 0 && <div class="row"><span class="grow">{sale.kind === 'return' ? 'Taken off credit' : 'Pay later'}</span><b>{money(sale.credit)}</b></div>}
+      {sale.customerName && <div class="row"><span class="grow">Customer</span><b>{sale.customerName}</b></div>}
       {live && items.every((i) => i.returnedQty === 0) && <button class="btn danger full" onClick={cancel}>Cancel this sale</button>}
     </Sheet>
   );
@@ -122,19 +131,22 @@ export function SaleSheet({ id, onClose }: { id: string; onClose: () => void }) 
 function ReturnSheet({ item, onClose }: { item: SaleItem; onClose: () => void }) {
   const [qty, setQty] = useState(1);
   const [condition, setCondition] = useState<'good' | 'damaged'>('good');
-  const refund = refundFor(item.total, item.qty, item.returnedQty, qty);
+  const split = useLive(() => refundSplit(item, qty), [item.id, qty]);
   const save = async (by: 'cash' | 'momo') => {
-    if (await attempt(() => returnItem(item.id, qty, by, condition))) { toast(`${money(refund)} given back`); onClose(); }
+    if (await attempt(() => returnItem(item.id, qty, by, condition))) { toast(split?.giveBack ? `${money(split.giveBack)} given back` : 'Return saved'); onClose(); }
   };
   return (
     <Sheet title={`Return ${fullName(item.name, item.label)}`} onClose={onClose}>
       <div class="row"><span class="grow bold">How many?</span><Stepper name={item.name} qty={qty} onQty={setQty} max={item.qty - item.returnedQty} /></div>
       <Chips label="Condition" value={condition} onPick={setCondition} options={[['good', 'Can be sold again'], ['damaged', 'Damaged or opened']]} />
-      <div class="row"><span class="grow bold">Give back</span><b class="big">{money(refund)}</b></div>
-      <div class="row">
-        <button class="btn cash pay" onClick={() => save('cash')}><Icon name="cash" /> Cash</button>
-        <button class="btn momo pay" onClick={() => save('momo')}><Icon name="momo" /> MoMo</button>
-      </div>
+      {split && split.offDebt > 0 && <div class="row"><span class="grow">Taken off what they owe</span><b>{money(split.offDebt)}</b></div>}
+      {split && <div class="row"><span class="grow bold">Give back</span><b class="big">{money(split.giveBack)}</b></div>}
+      {split && (split.giveBack > 0 || !split.offDebt ? (
+        <div class="row">
+          <button class="btn cash pay" onClick={() => save('cash')}><Icon name="cash" /> Cash</button>
+          <button class="btn momo pay" onClick={() => save('momo')}><Icon name="momo" /> MoMo</button>
+        </div>
+      ) : <button class="btn main full" onClick={() => save('cash')}>Save return</button>)}
     </Sheet>
   );
 }

@@ -2,10 +2,10 @@
 // it either finishes completely or leaves everything as it was.
 import { costOf, pickBatches, sliceAllocations, type Allocation } from '../domain/batches';
 import { localDay, type Day } from '../domain/dates';
-import { cartTotals, money, refundFor, type CartLine, type Discount } from '../domain/money';
+import { allocate, cartTotals, money, refundFor, type CartLine, type Discount } from '../domain/money';
 import {
   DEFAULT_SETTINGS, LOSS_KINDS, db, uid,
-  type Batch, type LossKind, type MoveKind, type Product, type Sale, type SaleItem, type Settings, type Variant,
+  type Batch, type LossKind, type MoneyMove, type MoveKind, type PaidWith, type Product, type Sale, type SaleItem, type Settings, type Variant,
 } from './schema';
 
 /** A problem worth showing to the owner in plain words. */
@@ -18,14 +18,14 @@ export class StockWarning extends Error {
   }
 }
 
-function check(ok: unknown, message: string): asserts ok {
+export function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new ShopError(message);
 }
 const wholeQty = (n: number) => check(Number.isSafeInteger(n) && n > 0, 'Enter a quantity of 1 or more.');
-const amount = (n: number) => check(Number.isSafeInteger(n) && n >= 0, 'Enter a correct price.');
+export const amount = (n: number) => check(Number.isSafeInteger(n) && n >= 0, 'Enter a correct price.');
 export const fullName = (name: string, label: string) => (label ? `${name} (${label})` : name);
 
-const audit = (text: string, at = Date.now()) => db.auditLog.add({ id: uid(), at, text });
+export const audit = (text: string, at = Date.now()) => db.auditLog.add({ id: uid(), at, text });
 
 async function syncStock(variantId: string, extra: Partial<Variant> = {}) {
   const rows = await db.batches.where('variantId').equals(variantId).toArray();
@@ -48,14 +48,43 @@ async function shiftBatches(allocations: Allocation[], sign: 1 | -1) {
   }
 }
 
-async function addBatch(v: Variant, b: { qty: number; unitCost: number; supplier?: string; boughtOn: Day; expiresOn?: string; origin: Batch['origin'] }, at: Date, refId = '') {
+/** How a wholesale purchase was paid for. 'owe' = the supplier is still waiting for the money. */
+export type PayChoice = PaidWith | 'owe';
+
+async function addBatch(v: Variant, b: { qty: number; unitCost: number; supplierId?: string; boughtOn: Day; expiresOn?: string; origin: Batch['origin'] }, at: Date, refId = '') {
   const id = uid();
   await db.batches.add({
     id, variantId: v.id, productId: v.productId, qtyIn: b.qty, qtyLeft: b.qty, unitCost: b.unitCost,
-    supplier: b.supplier?.trim() ?? '', boughtOn: b.boughtOn, expiresOn: b.expiresOn ?? '', origin: b.origin,
+    supplierId: b.supplierId ?? '', boughtOn: b.boughtOn, expiresOn: b.expiresOn ?? '', origin: b.origin,
   });
   await addMove(v, { batchId: id, qty: b.qty, unitCost: b.unitCost }, 1, b.origin, at, refId);
   return id;
+}
+
+/** New wholesale stock: the batch, the purchase record, and the payment unless it is still owed. */
+async function buy(v: Variant, name: string, b: { qty: number; unitCost: number; supplierId: string; boughtOn: Day; expiresOn: string }, pay: PayChoice, at: Date) {
+  check(pay !== 'owe' || b.supplierId, 'Choose the supplier you still owe.');
+  const id = await addBatch(v, { ...b, origin: 'bought' }, at);
+  const total = b.qty * b.unitCost;
+  const when = { day: b.boughtOn, at: at.getTime() };
+  await db.purchases.add({
+    id, supplierId: b.supplierId, productId: v.productId, variantId: v.id, name, label: v.label, qty: b.qty, unitCost: b.unitCost, total, ...when,
+  });
+  if (pay !== 'owe') {
+    await db.supplierPayments.add({ id: uid(), supplierId: b.supplierId, purchaseId: id, amount: total, method: pay, note: '', ...when });
+    await payFrom(pay, -total, 'supplier', id, at, b.boughtOn);
+  }
+}
+
+/** Move shop money. Her own money ('other') never touches the shop's cash or MoMo. */
+export async function payFrom(method: PaidWith, value: number, kind: MoneyMove['kind'], refId: string, at: Date, day = localDay(at)) {
+  if (method !== 'other' && value)
+    await db.moneyMoves.add({ id: uid(), day, at: at.getTime(), method, amount: value, kind, refId });
+}
+
+export async function owedBy(customerId: string): Promise<number> {
+  const rows = await db.creditEntries.where('customerId').equals(customerId).toArray();
+  return rows.reduce((s, e) => s + e.amount, 0);
 }
 
 // ---------- Settings ----------
@@ -113,11 +142,14 @@ export interface ProductInput {
   /** undefined = keep the photo, '' = no photo */
   photo?: string;
   simple: boolean;
-  supplier: string;
+  supplierId: string;
+  pay: PayChoice;
   variants: VariantInput[];
 }
 
-const productTables = [db.products, db.variants, db.batches, db.stockMoves, db.photos, db.auditLog];
+const productTables = [
+  db.products, db.variants, db.batches, db.stockMoves, db.photos, db.auditLog, db.purchases, db.supplierPayments, db.moneyMoves,
+];
 
 async function checkVariants(list: VariantInput[], simple: boolean) {
   check(list.length > 0, 'Add at least one shade or size.');
@@ -141,7 +173,7 @@ async function checkVariants(list: VariantInput[], simple: boolean) {
   }
 }
 
-async function insertVariant(productId: string, v: VariantInput, simple: boolean, supplier: string, at: Date) {
+async function insertVariant(productId: string, v: VariantInput, { name, simple, supplierId, pay }: ProductInput, at: Date) {
   amount(v.cost);
   check(Number.isSafeInteger(v.qty) && v.qty >= 0, 'Enter a correct quantity.');
   const day = localDay(at);
@@ -151,7 +183,7 @@ async function insertVariant(productId: string, v: VariantInput, simple: boolean
   };
   await db.variants.add(row);
   if (v.qty > 0) {
-    await addBatch(row, { qty: v.qty, unitCost: v.cost, supplier, boughtOn: day, expiresOn: v.expiresOn, origin: 'bought' }, at);
+    await buy(row, name.trim(), { qty: v.qty, unitCost: v.cost, supplierId, boughtOn: day, expiresOn: v.expiresOn }, pay, at);
     await syncStock(row.id);
   }
   return row.id;
@@ -168,7 +200,7 @@ export function addProduct(input: ProductInput, at = new Date()): Promise<string
       id, name: input.name.trim(), brandId: input.brandId, categoryId: input.categoryId, photoId,
       status: 'active', simple: input.simple, createdAt: at.getTime(),
     });
-    for (const v of input.variants) await insertVariant(id, v, input.simple, input.supplier, at);
+    for (const v of input.variants) await insertVariant(id, v, input, at);
     return id;
   });
 }
@@ -192,7 +224,7 @@ export function updateProduct(id: string, input: ProductInput, at = new Date()) 
     for (const v of input.variants) {
       const old = v.id ? await db.variants.get(v.id) : undefined;
       if (!old) {
-        await insertVariant(id, v, input.simple, input.supplier, at);
+        await insertVariant(id, v, input, at);
         continue;
       }
       const label = input.simple ? '' : v.label.trim();
@@ -230,6 +262,13 @@ async function erase({ productId, variantId }: Target, keepLosses: boolean) {
   await db.batches.where('productId').equals(productId).filter(mine).delete();
   await db.stockMoves.where('productId').equals(productId)
     .filter((m) => mine(m) && !(keepLosses && (LOSS_KINDS.includes(m.kind) || m.kind === 'personal'))).delete();
+  if (!keepLosses) {
+    // A mistake disappears completely, together with what it was recorded to cost.
+    const ids = await db.purchases.where('productId').equals(productId).filter(mine).primaryKeys();
+    await db.supplierPayments.where('purchaseId').anyOf(ids).delete();
+    await db.moneyMoves.where('refId').anyOf(ids).delete();
+    await db.purchases.bulkDelete(ids);
+  }
   if (variantId) return void (await db.variants.delete(variantId));
   await db.variants.where('productId').equals(productId).delete();
   const p = await db.products.get(productId);
@@ -276,26 +315,40 @@ export function purge(t: Target) {
 export interface RestockInput {
   qty: number;
   unitCost: number;
-  supplier: string;
+  supplierId: string;
+  pay: PayChoice;
   boughtOn: Day;
   expiresOn: string;
 }
 export function restock(variantId: string, input: RestockInput, at = new Date()) {
-  return db.transaction('rw', db.variants, db.batches, db.stockMoves, async () => {
+  return db.transaction('rw', productTables, async () => {
     wholeQty(input.qty);
     amount(input.unitCost);
     const v = await db.variants.get(variantId);
-    check(v, 'This product is no longer here.');
-    await addBatch(v, { ...input, origin: 'bought' }, at);
+    const p = v && (await db.products.get(v.productId));
+    check(v && p, 'This product is no longer here.');
+    check(input.boughtOn <= localDay(at), 'The day you bought it cannot be in the future.');
+    const { pay, qty, unitCost, supplierId, boughtOn, expiresOn } = input;
+    await buy(v, p.name, { qty, unitCost, supplierId, boughtOn, expiresOn }, pay, at);
     await syncStock(variantId, { lastCost: input.unitCost });
   });
 }
 
 /** Fix a typing mistake in a batch. Sales already made keep the cost they were recorded with. */
-export function updateBatch(id: string, patch: Pick<Batch, 'unitCost' | 'expiresOn' | 'supplier'>) {
-  return db.transaction('rw', db.batches, async () => {
+export function updateBatch(id: string, patch: Pick<Batch, 'unitCost' | 'expiresOn' | 'supplierId'>) {
+  return db.transaction('rw', db.batches, db.purchases, db.supplierPayments, db.moneyMoves, async () => {
     amount(patch.unitCost);
     await db.batches.update(id, patch);
+    const bought = await db.purchases.get(id);
+    if (!bought) return;
+    const { supplierId, unitCost } = patch;
+    const total = bought.qty * unitCost;
+    const paid = await db.supplierPayments.where('purchaseId').equals(id).first();
+    check(paid || supplierId, 'You still owe for this, so keep a supplier on it.');
+    await db.purchases.update(id, { supplierId, unitCost, total });
+    if (!paid) return;
+    await db.supplierPayments.update(paid.id, { supplierId, amount: total });
+    await db.moneyMoves.where('refId').equals(id).modify({ amount: -total });
   });
 }
 
@@ -337,6 +390,7 @@ export function correctCount(variantId: string, counted: number, note = '', at =
 
 const saleTables = [
   db.sales, db.saleItems, db.products, db.variants, db.batches, db.stockMoves, db.moneyMoves, db.settings, db.auditLog,
+  db.customers, db.creditEntries, db.bundles,
 ];
 
 async function nextNo(): Promise<number> {
@@ -346,8 +400,31 @@ async function nextNo(): Promise<number> {
 }
 
 async function moveMoney(cash: number, momo: number, kind: 'sale' | 'void' | 'refund', refId: string, at: Date) {
-  for (const [method, value] of [['cash', cash], ['momo', momo]] as const)
-    if (value) await db.moneyMoves.add({ id: uid(), day: localDay(at), at: at.getTime(), method, amount: value, kind, refId });
+  await payFrom('cash', cash, kind, refId, at);
+  await payFrom('momo', momo, kind, refId, at);
+}
+
+const addCredit = (sale: Sale, kind: 'sale' | 'void' | 'return', value: number, saleId: string, at: Date, dueOn = '') =>
+  db.creditEntries.add({
+    id: uid(), customerId: sale.customerId, customerName: sale.customerName, day: localDay(at), at: at.getTime(),
+    kind, amount: value, method: '', saleId, dueOn, note: '',
+  });
+
+/** What one line takes from the shelf. A gift set's price is shared between its items by their normal prices. */
+type Need = Pick<SaleItem, 'variantId' | 'qty' | 'unitPrice' | 'discount' | 'total' | 'bundleId' | 'bundleName'>;
+async function needsOf(line: CartLine, t: { discount: number; total: number }): Promise<Need[]> {
+  if (!line.bundleId)
+    return [{ variantId: line.variantId, qty: line.qty, unitPrice: line.unitPrice, discount: t.discount, total: t.total, bundleId: '', bundleName: '' }];
+  const set = await db.bundles.get(line.bundleId);
+  check(set, 'One of these gift sets is no longer in the shop. Take it out and try again.');
+  await db.bundles.update(set.id, { soldCount: set.soldCount + 1 });
+  const prices = (await db.variants.bulkGet(set.parts.map((p) => p.variantId))).map((v) => v?.sellPrice ?? 0);
+  const normal = set.parts.map((p, i) => p.qty * prices[i]!);
+  const shares = allocate(t.total, normal.some((n) => n > 0) ? normal : set.parts.map((p) => p.qty));
+  return set.parts.map((p, i) => ({
+    variantId: p.variantId, qty: p.qty * line.qty, unitPrice: prices[i]!, discount: normal[i]! * line.qty - shares[i]!, total: shares[i]!,
+    bundleId: set.id, bundleName: set.name,
+  }));
 }
 
 export interface SaleInput {
@@ -358,6 +435,10 @@ export interface SaleInput {
   cash: number;
   momo: number;
   momoNote?: string;
+  /** the part to pay later; needs a customer */
+  credit?: number;
+  dueOn?: Day | '';
+  customerId?: string;
   /** the owner has seen the stock warning and said yes */
   confirmed?: boolean;
 }
@@ -373,14 +454,21 @@ export function recordSale(input: SaleInput, at = new Date()): Promise<Sale> {
     }
     amount(input.cash);
     amount(input.momo);
+    const credit = input.credit ?? 0;
+    amount(credit);
     const totals = cartTotals(input.lines, input.discount);
-    check(input.cash + input.momo === totals.total, 'Cash and MoMo must add up to the total.');
+    check(input.cash + input.momo + credit === totals.total, 'The payments must add up to the total.');
+    const customer = input.customerId ? await db.customers.get(input.customerId) : undefined;
+    check(customer || !input.customerId, 'This customer is no longer in your list.');
+    check(customer || !credit, 'Choose who will pay later.');
 
     const day = localDay(at);
     const short: StockWarning['short'] = [];
     const expired: string[] = [];
     let cost = 0;
-    for (const [i, line] of input.lines.entries()) {
+    const needs: Need[] = [];
+    for (const [i, line] of input.lines.entries()) needs.push(...(await needsOf(line, totals.lines[i]!)));
+    for (const line of needs) {
       const v = await db.variants.get(line.variantId);
       const p = v && (await db.products.get(v.productId));
       check(v && p, 'One of these items is no longer in the shop. Take it out and try again.');
@@ -397,11 +485,10 @@ export function recordSale(input: SaleInput, at = new Date()): Promise<Sale> {
       for (const a of pick.allocations) await addMove(v, a, -1, 'sale', at, input.id);
       const lineCost = costOf(pick.allocations);
       cost += lineCost;
-      const t = totals.lines[i]!;
       await db.saleItems.add({
         id: uid(), saleId: input.id, productId: p.id, variantId: v.id, name: p.name, label: v.label, qty: line.qty,
-        unitPrice: line.unitPrice, discount: t.discount, total: t.total, cost: lineCost,
-        allocations: pick.allocations, returnedQty: 0, day, status: 'done',
+        unitPrice: line.unitPrice, discount: line.discount, total: line.total, cost: lineCost,
+        allocations: pick.allocations, returnedQty: 0, bundleId: line.bundleId, bundleName: line.bundleName, day, status: 'done',
       });
       await syncStock(v.id, { soldCount: v.soldCount + 1, lastSoldDay: day });
     }
@@ -411,10 +498,12 @@ export function recordSale(input: SaleInput, at = new Date()): Promise<Sale> {
     const sale: Sale = {
       id: input.id, no: await nextNo(), kind: 'sale', status: 'done', at: at.getTime(), day,
       subtotal: totals.subtotal, discount: totals.discount, total: totals.total, cost,
-      cash: input.cash, momo: input.momo, momoNote: input.momo ? (input.momoNote ?? '').trim() : '', refSaleId: '', voidedAt: 0,
+      cash: input.cash, momo: input.momo, credit, customerId: customer?.id ?? '', customerName: customer?.name ?? '',
+      momoNote: input.momo ? (input.momoNote ?? '').trim() : '', refSaleId: '', voidedAt: 0,
     };
     await db.sales.add(sale);
     await moveMoney(input.cash, input.momo, 'sale', sale.id, at);
+    if (credit) await addCredit(sale, 'sale', credit, sale.id, at, input.dueOn ?? '');
     return sale;
   });
 }
@@ -427,6 +516,8 @@ export function voidSale(id: string, at = new Date()) {
     if (sale.status === 'void') return;
     const items = await db.saleItems.where('saleId').equals(id).toArray();
     check(items.every((i) => i.returnedQty === 0), 'Some items were already returned, so this sale cannot be cancelled. Return the rest instead.');
+    if (sale.credit)
+      check((await owedBy(sale.customerId)) >= sale.credit, `${sale.customerName} has already paid some of this, so it cannot be cancelled. Return the items instead.`);
     for (const item of items) {
       await shiftBatches(item.allocations, 1);
       const v = await db.variants.get(item.variantId);
@@ -438,8 +529,18 @@ export function voidSale(id: string, at = new Date()) {
     }
     await db.sales.update(id, { status: 'void', voidedAt: at.getTime() });
     await moveMoney(-sale.cash, -sale.momo, 'void', id, at);
+    if (sale.credit) await addCredit(sale, 'void', -sale.credit, id, at);
     await audit(`Sale ${sale.no} (${money(sale.total)}) cancelled`, at.getTime());
   });
+}
+
+/** How a refund is shared: first off what is still owed on credit, then money back. */
+export async function refundSplit(item: SaleItem, qty: number): Promise<{ refund: number; offDebt: number; giveBack: number }> {
+  const refund = refundFor(item.total, item.qty, item.returnedQty, qty);
+  const sale = await db.sales.get(item.saleId);
+  const owed = sale?.credit ? await owedBy(sale.customerId) : 0;
+  const offDebt = Math.max(0, Math.min(owed, refund));
+  return { refund, offDebt, giveBack: refund - offDebt };
 }
 
 /** A customer brings items back. Recorded as a negative sale dated today. */
@@ -452,13 +553,15 @@ export function returnItem(
     check(item && item.status === 'done' && item.qty > 0, 'This item cannot be returned.');
     check(item.returnedQty + qty <= item.qty, `Only ${item.qty - item.returnedQty} can be returned.`);
     const day = localDay(at);
-    const refund = refundFor(item.total, item.qty, item.returnedQty, qty);
+    const { refund, offDebt, giveBack } = await refundSplit(item, qty);
+    const origin = await db.sales.get(item.saleId);
     const back = sliceAllocations(item.allocations, item.returnedQty, qty);
     const cost = costOf(back);
     const sale: Sale = {
       id: uid(), no: await nextNo(), kind: 'return', status: 'done', at: at.getTime(), day,
       subtotal: -refund, discount: 0, total: -refund, cost: -cost,
-      cash: refundBy === 'cash' ? -refund : 0, momo: refundBy === 'momo' ? -refund : 0,
+      cash: refundBy === 'cash' ? 0 - giveBack : 0, momo: refundBy === 'momo' ? 0 - giveBack : 0,
+      credit: 0 - offDebt, customerId: origin?.customerId ?? '', customerName: origin?.customerName ?? '',
       momoNote: '', refSaleId: item.saleId, voidedAt: 0,
     };
     const row: SaleItem = {
@@ -477,7 +580,8 @@ export function returnItem(
       if (await db.variants.get(item.variantId)) await syncStock(item.variantId);
     }
     await moveMoney(sale.cash, sale.momo, 'refund', sale.id, at);
-    await audit(`${qty} x ${fullName(item.name, item.label)} returned, ${money(refund)} given back`, at.getTime());
+    if (offDebt) await addCredit(sale, 'return', -offDebt, item.saleId, at);
+    await audit(`${qty} x ${fullName(item.name, item.label)} returned: ${[giveBack || !offDebt ? `${money(giveBack)} given back` : '', offDebt ? `${money(offDebt)} taken off credit` : ''].filter(Boolean).join(', ')}`, at.getTime());
     return sale;
   });
 }

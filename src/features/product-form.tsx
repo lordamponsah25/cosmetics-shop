@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ShopError, addProduct, saveNamed, updateProduct, type VariantInput } from '../db/ops';
-import { db, type Named } from '../db/schema';
+import { ShopError, addProduct, saveNamed, updateProduct, type PayChoice, type VariantInput } from '../db/ops';
+import { db } from '../db/schema';
 import { money, parseMoney, plainMoney } from '../domain/money';
-import { DateText, Field, Icon, MoneyText, NumberText, Photo, Text, Top, attempt, compressPhoto, go, goBack, toast, useLive } from '../ui/kit';
+import {
+  DateText, Field, Icon, MoneyText, NO_CHOICE, NamedPicker, NumberText, Photo, Text, Top, attempt, compressPhoto, go, goBack, toast, useLive, type NamedChoice,
+} from '../ui/kit';
+import { SupplierFields, supplierIdOf } from './spending';
 
 interface Row {
   key: number;
@@ -19,17 +22,12 @@ let nextKey = 1;
 const blank = (from?: Row): Row => ({
   key: nextKey++, label: '', cost: from?.cost ?? '', sell: from?.sell ?? '', qty: '', expiresOn: from?.expiresOn ?? '', reorder: from?.reorder ?? '2', barcode: '',
 });
-interface NamedChoice {
-  id: string;
-  /** text of a new name, or null when choosing from the list */
-  fresh: string | null;
-}
-
 export function ProductForm({ id }: { id?: string }) {
   const [name, setName] = useState('');
-  const [category, setCategory] = useState<NamedChoice>({ id: '', fresh: null });
-  const [brand, setBrand] = useState<NamedChoice>({ id: '', fresh: null });
-  const [supplier, setSupplier] = useState('');
+  const [category, setCategory] = useState(NO_CHOICE);
+  const [brand, setBrand] = useState(NO_CHOICE);
+  const [supplier, setSupplier] = useState<NamedChoice>(NO_CHOICE);
+  const [pay, setPay] = useState<PayChoice>('other');
   const [simple, setSimple] = useState(true);
   const [rows, setRows] = useState<Row[]>(() => [blank()]);
   const [photoId, setPhotoId] = useState('');
@@ -75,11 +73,13 @@ export function ProductForm({ id }: { id?: string }) {
       if (!name.trim()) throw new ShopError('Enter the product name.');
       const categoryId = category.fresh?.trim() ? await saveNamed('categories', category.fresh) : category.id;
       const brandId = brand.fresh?.trim() ? await saveNamed('brands', brand.fresh) : brand.id;
-      const input = { name, categoryId, brandId, photo, simple, supplier, variants };
+      const supplierId = await supplierIdOf(supplier);
+      const input = { name, categoryId, brandId, photo, simple, supplierId, pay, variants };
       if (id) await updateProduct(id, input);
       else await addProduct(input);
       setCategory({ id: categoryId, fresh: null });
       setBrand({ id: brandId, fresh: null });
+      setSupplier({ id: supplierId, fresh: null });
     });
     saving.current = false;
     if (!ok) return;
@@ -145,7 +145,7 @@ export function ProductForm({ id }: { id?: string }) {
         </div>
         <NamedPicker label="Category (optional)" list={lists?.categories ?? []} value={category} onValue={setCategory} />
         <NamedPicker label="Brand (optional)" list={lists?.brands ?? []} value={brand} onValue={setBrand} />
-        {rows.some((r) => !r.id) && <Field label="Bought from (optional)"><Text value={supplier} onValue={setSupplier} placeholder="Supplier name" /></Field>}
+        {rows.some((r) => !r.id) && <SupplierFields supplier={supplier} onSupplier={setSupplier} pay={pay} onPay={setPay} />}
       </section>
 
       <button class="btn main full" onClick={() => save(false)}>Save</button>
@@ -191,22 +191,3 @@ function VariantFields({ row, simple, index, onChange, onRemove }: { row: Row; s
   );
 }
 
-function NamedPicker({ label, list, value, onValue }: { label: string; list: Named[]; value: NamedChoice; onValue: (v: NamedChoice) => void }) {
-  const typing = value.fresh !== null || list.length === 0;
-  return (
-    <Field label={label}>
-      {typing ? (
-        <div class="row">
-          <Text value={value.fresh ?? ''} onValue={(fresh) => onValue({ id: '', fresh })} placeholder="Type a new name" />
-          {list.length > 0 && <button type="button" class="btn icon plain" aria-label="Choose from the list" onClick={() => onValue({ id: '', fresh: null })}><Icon name="close" /></button>}
-        </div>
-      ) : (
-        <select class="input" value={value.id} onChange={(e) => onValue(e.currentTarget.value === '+' ? { id: '', fresh: '' } : { id: e.currentTarget.value, fresh: null })}>
-          <option value="">None</option>
-          {[...list].sort((a, b) => a.name.localeCompare(b.name)).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
-          <option value="+">+ Add a new one</option>
-        </select>
-      )}
-    </Field>
-  );
-}

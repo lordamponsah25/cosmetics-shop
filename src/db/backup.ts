@@ -1,7 +1,7 @@
 import { localDay, showDay, showTime } from '../domain/dates';
 import { plainMoney } from '../domain/money';
 import { ShopError, getSettings, saveSettings } from './ops';
-import { BACKUP_TABLES, SCHEMA_VERSION, db, type BackupTable, type Snapshot } from './schema';
+import { BACKUP_TABLES, SCHEMA_VERSION, db, toVersion2, type BackupTable, type Snapshot } from './schema';
 
 const APP = 'cosmetics-shop';
 type Row = Record<string, unknown>;
@@ -43,12 +43,12 @@ export async function makeBackup(includePhotos = true): Promise<string> {
 }
 
 /** Bring data from an older app version up to date. Add one step per schema version. */
-export function upgradeBackup(data: Data, _from: number): Data {
-  return data;
+export function upgradeBackup(data: Data, from: number): Data {
+  return from < 2 ? (toVersion2(data) as Data) : data;
 }
 
 /** Check a backup completely before anything is overwritten. */
-export async function readBackup(text: string): Promise<BackupFile> {
+export async function readBackup(text: string, madeByUpdate = false): Promise<BackupFile> {
   let file: BackupFile;
   try {
     file = JSON.parse(text.replace(/^\uFEFF/, '')) as BackupFile;
@@ -59,7 +59,8 @@ export async function readBackup(text: string): Promise<BackupFile> {
     throw new ShopError('This file is not a backup from this app.');
   if (file.schemaVersion > SCHEMA_VERSION)
     throw new ShopError('This backup is from a newer version of the app. Update the app first, then try again.');
-  if ((await sha256(JSON.stringify(file.data))) !== file.checksum)
+  // The copy made during an app update never left the phone and has no checksum.
+  if (!madeByUpdate && (await sha256(JSON.stringify(file.data))) !== file.checksum)
     throw new ShopError('This backup is damaged or was changed, so it cannot be used. Try another one.');
   const data = upgradeBackup(file.data, file.schemaVersion);
   for (const t of BACKUP_TABLES) {
@@ -103,7 +104,7 @@ export async function takeSnapshot(day: string = localDay()): Promise<void> {
   const body = await gzip(await makeBackup(false));
   await db.transaction('rw', db.snapshots, async () => {
     await db.snapshots.put({ day, at: Date.now(), body });
-    const days = (await db.snapshots.toCollection().primaryKeys()).filter((k) => k !== 'before-restore').sort();
+    const days = (await db.snapshots.toCollection().primaryKeys()).filter((k) => /^\d/.test(k)).sort();
     await db.snapshots.bulkDelete(days.slice(0, -KEEP_DAYS));
   });
 }
@@ -115,7 +116,7 @@ export async function dailySnapshot(): Promise<void> {
   await takeSnapshot(day);
 }
 
-export const readSnapshot = async (s: Snapshot) => readBackup(await gunzip(s.body));
+export const readSnapshot = async (s: Snapshot) => readBackup(await gunzip(s.body), s.day === 'before-update');
 
 // ---------- Spreadsheets ----------
 
@@ -160,18 +161,43 @@ export async function salesCsv(): Promise<string> {
   const bySale = groupBySale(items);
   const rows: (string | number)[][] = [[
     'Sale number', 'Date', 'Time', 'Type', 'Item', 'Shade or size', 'Quantity', 'Unit price', 'Discount', 'Total',
-    'Cost', 'Profit', 'Paid cash', 'Paid MoMo', 'MoMo note',
+    'Cost', 'Profit', 'Paid cash', 'Paid MoMo', 'On credit', 'Customer', 'MoMo note', 'Gift set',
   ]];
   for (const s of sales) {
     const type = s.status === 'void' ? 'Cancelled' : s.kind === 'return' ? 'Return' : 'Sale';
     // Payments appear once per sale, so adding up the column gives the right answer.
     (bySale.get(s.id) ?? []).forEach((i, n) => rows.push([
       s.no, showDay(s.day), showTime(s.at), type, i.name, i.label, i.qty, cedis(i.unitPrice), cedis(i.discount), cedis(i.total),
-      cedis(i.cost), cedis(i.total - i.cost), n ? '' : cedis(s.cash), n ? '' : cedis(s.momo), n ? '' : s.momoNote,
+      cedis(i.cost), cedis(i.total - i.cost), n ? '' : cedis(s.cash), n ? '' : cedis(s.momo), n ? '' : cedis(s.credit),
+      s.customerName, n ? '' : s.momoNote, i.bundleName,
     ]));
   }
   return toCsv(rows);
 }
+const PAID: Record<string, string> = { cash: 'Cash', momo: 'MoMo', other: 'Own money', '': '' };
+
+export async function expensesCsv(): Promise<string> {
+  const rows = await db.expenses.orderBy('day').toArray();
+  return toCsv([['Date', 'Expense', 'Amount', 'Paid with', 'Note'], ...rows.map((e) => [showDay(e.day), e.category, cedis(e.amount), PAID[e.method]!, e.note])]);
+}
+
+export async function creditCsv(): Promise<string> {
+  const [entries, customers] = await Promise.all([db.creditEntries.toArray(), db.customers.toArray()]);
+  const people = new Map(customers.map((c) => [c.id, c]));
+  const words = { sale: 'Bought on credit', payment: 'Paid', void: 'Sale cancelled', return: 'Items returned' };
+  entries.sort((a, b) => a.customerId.localeCompare(b.customerId) || a.at - b.at);
+  const balance = new Map<string, number>();
+  return toCsv([
+    ['Customer', 'Phone', 'Date', 'What happened', 'Amount', 'Still owes after', 'Due date', 'Paid with', 'Note'],
+    ...entries.map((e) => {
+      const now = (balance.get(e.customerId) ?? 0) + e.amount;
+      balance.set(e.customerId, now);
+      const who = people.get(e.customerId);
+      return [who?.name ?? e.customerName, who?.phone ?? '', showDay(e.day), words[e.kind], cedis(e.amount), cedis(now), showDay(e.dueOn), PAID[e.method]!, e.note];
+    }),
+  ]);
+}
+
 function groupBySale<T extends { saleId: string }>(items: T[]): Map<string, T[]> {
   const out = new Map<string, T[]>();
   for (const i of items) {

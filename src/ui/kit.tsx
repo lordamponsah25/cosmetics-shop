@@ -236,7 +236,7 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 type TextProps = { value: string; onValue: (v: string) => void; placeholder?: string; id?: string };
-export function Text({ value, onValue, ...rest }: TextProps & { maxLength?: number }) {
+export function Text({ value, onValue, ...rest }: TextProps & { maxLength?: number; inputMode?: 'tel' }) {
   return <input class="input" autoComplete="off" maxLength={120} {...rest} value={value} onInput={(e) => onValue(e.currentTarget.value)} />;
 }
 export function MoneyText({ value, onValue, placeholder = '0.00', id }: TextProps) {
@@ -282,13 +282,40 @@ export function Stepper({ qty, onQty, min = 1, max = 99999, name }: { qty: numbe
   );
 }
 
-export function Chips<T extends string>({ options, value, onPick, label, even }: { options: [T, string][]; value: T; onPick: (v: T) => void; label: string; even?: boolean }) {
+export function Chips<T extends string>({ options, value, onPick, label, even, flow }: { options: [T, string][]; value: T; onPick: (v: T) => void; label: string; even?: boolean; flow?: boolean }) {
   return (
-    <div class={`chips ${even ? 'even' : ''}`} role="group" aria-label={label}>
+    <div class={`chips ${even ? 'even' : flow ? 'flow' : ''}`} role="group" aria-label={label}>
       {options.map(([id, text]) => (
         <button key={id} class="chip" aria-pressed={id === value} onClick={() => onPick(id)}>{text}</button>
       ))}
     </div>
+  );
+}
+
+export interface NamedChoice {
+  id: string;
+  /** text of a new name, or null when choosing from the list */
+  fresh: string | null;
+}
+export const NO_CHOICE: NamedChoice = { id: '', fresh: null };
+/** Choose from a list, or type a new name. */
+export function NamedPicker({ label, list, value, onValue, none = 'None' }: { label: string; none?: string; list: { id: string; name: string }[]; value: NamedChoice; onValue: (v: NamedChoice) => void }) {
+  const typing = value.fresh !== null || list.length === 0;
+  return (
+    <Field label={label}>
+      {typing ? (
+        <div class="row">
+          <Text value={value.fresh ?? ''} onValue={(fresh) => onValue({ id: '', fresh })} placeholder="Type a new name" />
+          {list.length > 0 && <button type="button" class="btn icon plain" aria-label="Choose from the list" onClick={() => onValue({ id: '', fresh: null })}><Icon name="close" /></button>}
+        </div>
+      ) : (
+        <select class="input" value={value.id} onChange={(e) => onValue(e.currentTarget.value === '+' ? { id: '', fresh: '' } : { id: e.currentTarget.value, fresh: null })}>
+          <option value="">{none}</option>
+          {[...list].sort((a, b) => a.name.localeCompare(b.name)).map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+          <option value="+">+ Add a new one</option>
+        </select>
+      )}
+    </Field>
   );
 }
 
@@ -371,6 +398,7 @@ const ICONS = {
   sell: 'M6 7h12l1 13H5zM9 10V6a3 3 0 0 1 6 0v4',
   stock: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8',
   reports: 'M5 20V11M12 20V4M19 20v-6',
+  customers: 'M9 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6.500M18 14.500c2.200.8 3.500 2.700 3.500 5.500',
   more: 'M5 6h14M5 12h14M5 18h14',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5',
   plus: 'M12 5v14M5 12h14',

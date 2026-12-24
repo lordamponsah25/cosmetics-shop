@@ -59,6 +59,8 @@ export function discountOn(amount: number, d: Discount | null | undefined): numb
 
 export interface CartLine {
   variantId: string;
+  /** a gift set; variantId is then '' */
+  bundleId?: string;
   qty: number;
   unitPrice: number;
   discount?: Discount | null;

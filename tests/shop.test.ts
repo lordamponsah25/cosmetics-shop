@@ -11,7 +11,7 @@ const variant = (over: Partial<ops.VariantInput> = {}): ops.VariantInput => ({
   label: '', sellPrice: 2000, cost: 1200, qty: 5, expiresOn: '', reorderAt: 2, barcode: '', ...over,
 });
 async function add(name = 'Shea butter', over: Partial<ops.VariantInput> = {}, at = NOW) {
-  const productId = await ops.addProduct({ name, brandId: '', categoryId: '', simple: true, supplier: '', variants: [variant(over)] }, at);
+  const productId = await ops.addProduct({ name, brandId: '', categoryId: '', simple: true, supplierId: '', pay: 'other', variants: [variant(over)] }, at);
   const v = (await db.variants.where('productId').equals(productId).first())!;
   return { productId, id: v.id };
 }
@@ -33,7 +33,7 @@ describe('sales', () => {
 
   it('takes stock from the earliest expiry and uses each batch cost', async () => {
     const { id } = await add('Lotion', { qty: 3, cost: 1000, expiresOn: '2027-08-01' });
-    await ops.restock(id, { qty: 2, unitCost: 1500, supplier: 'Makola', boughtOn: TODAY, expiresOn: '2027-02-01' }, NOW);
+    await ops.restock(id, { qty: 2, unitCost: 1500, supplierId: '', pay: 'other', boughtOn: TODAY, expiresOn: '2027-02-01' }, NOW);
     const sale = await sell(id, 3);
     expect(sale.cost).toBe(2 * 1500 + 1000);
     expect(await batches(id)).toEqual([2, 0]);
@@ -43,7 +43,7 @@ describe('sales', () => {
 
   it('cancelling restores the exact batches and money', async () => {
     const { id } = await add('Lotion', { qty: 3, expiresOn: '2027-08-01' });
-    await ops.restock(id, { qty: 2, unitCost: 1500, supplier: '', boughtOn: TODAY, expiresOn: '2027-02-01' }, NOW);
+    await ops.restock(id, { qty: 2, unitCost: 1500, supplierId: '', pay: 'other', boughtOn: TODAY, expiresOn: '2027-02-01' }, NOW);
     const sale = await sell(id, 4, 2000, { cash: 5000, momo: 3000, momoNote: 'Ama 4432' });
     await ops.voidSale(sale.id, NOW);
     await ops.voidSale(sale.id, NOW); // a second tap does nothing
@@ -152,7 +152,7 @@ describe('removing products', () => {
 
   it('removes one shade and keeps the others', async () => {
     const productId = await ops.addProduct({
-      name: 'Lipstick', brandId: '', categoryId: '', simple: false, supplier: '',
+      name: 'Lipstick', brandId: '', categoryId: '', simple: false, supplierId: '', pay: 'other',
       variants: [variant({ label: 'Red' }), variant({ label: 'Nude' })],
     }, NOW);
     const [red, nude] = await db.variants.where('productId').equals(productId).toArray();
@@ -166,7 +166,7 @@ describe('removing products', () => {
   it('deleting a category keeps its products', async () => {
     const cat = await ops.saveNamed('categories', 'Creams');
     expect(await ops.saveNamed('categories', ' creams ')).toBe(cat);
-    const productId = await ops.addProduct({ name: 'A', brandId: '', categoryId: cat, simple: true, supplier: '', variants: [variant()] });
+    const productId = await ops.addProduct({ name: 'A', brandId: '', categoryId: cat, simple: true, supplierId: '', pay: 'other', variants: [variant()] });
     await ops.deleteNamed('categories', cat);
     expect((await db.products.get(productId))!.categoryId).toBe('');
   });
@@ -175,7 +175,7 @@ describe('removing products', () => {
 describe('stock', () => {
   it('records testers, personal use, expired items and counts', async () => {
     const { id } = await add('Cream', { qty: 4, cost: 1000, expiresOn: '2027-05-01' });
-    await ops.restock(id, { qty: 2, unitCost: 500, supplier: '', boughtOn: TODAY, expiresOn: '2026-12-01' }, NOW);
+    await ops.restock(id, { qty: 2, unitCost: 500, supplierId: '', pay: 'other', boughtOn: TODAY, expiresOn: '2026-12-01' }, NOW);
     await ops.removeStock(id, 'expired', 2, '', NOW);
     expect(await batches(id)).toEqual([4, 0]);
     await ops.removeStock(id, 'tester', 1, '', NOW);
@@ -236,7 +236,7 @@ describe('backup', () => {
     await expect(readBackup(text.slice(0, -40))).rejects.toThrow('not a shop backup');
     await expect(readBackup('{"a":1}')).rejects.toThrow('not a backup');
     await expect(readBackup('null')).rejects.toThrow('not a backup');
-    await expect(readBackup(text.replace('"schemaVersion":1', '"schemaVersion":99'))).rejects.toThrow('newer');
+    await expect(readBackup(text.replace('"schemaVersion":2', '"schemaVersion":99'))).rejects.toThrow('newer');
     expect(await everything()).toBe(before);
   });
 

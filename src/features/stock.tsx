@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import {
-  ShopError, correctCount, deleteForever, fullName, hasHistory, removeStock, restock, setPrice, setShelf, updateBatch,
+  ShopError, correctCount, deleteForever, fullName, hasHistory, removeStock, restock, setPrice, setShelf, updateBatch, type PayChoice,
 } from '../db/ops';
 import { isLow, loadCatalog, searchItems, type Item } from '../db/queries';
 import { db, type Batch, type LossKind, type MoveKind, type Variant } from '../db/schema';
@@ -8,9 +8,10 @@ import { isExpired } from '../domain/batches';
 import { daysBetween, showDay, showTime } from '../domain/dates';
 import { money, parseMoney, plainMoney } from '../domain/money';
 import {
-  Badge, Chips, DateText, Empty, Field, Icon, MoneyText, NumberText, Photo, Search, Sheet, Text, Top, ask, attempt, go, toast, useLive, useSettings, useToday,
+  Badge, Chips, DateText, Empty, Field, Icon, MoneyText, NO_CHOICE, NumberText, Photo, Search, Sheet, Text, Top, ask, attempt, go, toast, useLive, useSettings, useToday,
 } from '../ui/kit';
 import { SaleSheet } from './reports';
+import { CostHistory, SupplierFields, supplierIdOf } from './spending';
 
 export function ExpiryBadge({ day }: { day: string }) {
   const today = useToday();
@@ -110,17 +111,17 @@ export function ProductPage({ id }: { id: string }) {
   const data = useLive(async () => {
     const product = await db.products.get(id);
     if (!product) return null;
-    const [variants, batches, brand, category] = await Promise.all([
+    const [variants, batches, brand, category, suppliers] = await Promise.all([
       db.variants.where('productId').equals(id).filter((v) => v.status === 'active').toArray(),
       db.batches.where('productId').equals(id).filter((b) => b.qtyLeft > 0).toArray(),
-      db.brands.get(product.brandId), db.categories.get(product.categoryId),
+      db.brands.get(product.brandId), db.categories.get(product.categoryId), db.suppliers.toArray(),
     ]);
     batches.sort((a, b) => (a.expiresOn || '9999').localeCompare(b.expiresOn || '9999') || a.boughtOn.localeCompare(b.boughtOn));
-    return { product, variants, batches, about: [brand?.name, category?.name].filter(Boolean).join(' · ') };
+    return { product, variants, batches, from: new Map(suppliers.map((s) => [s.id, s.name])), about: [brand?.name, category?.name].filter(Boolean).join(' · ') };
   }, [id]);
   if (data === undefined) return <main class="page" />;
   if (!data) return <main class="page"><Top title="Not found" back="/stock" /><p>This product is no longer here.</p></main>;
-  const { product, variants, batches, about } = data;
+  const { product, variants, batches, from, about } = data;
   const total = variants.reduce((s, v) => s + v.stock, 0);
   return (
     <main class="page">
@@ -155,7 +156,7 @@ export function ProductPage({ id }: { id: string }) {
                   <button key={b.id} class="item" style={{ padding: '0.5rem 0' }} onClick={() => setOpen({ kind: 'batch', batch: b })}>
                     <span class="grow">
                       <span class="bold">{b.qtyLeft} left</span> <span class="small muted">of {b.qtyIn}, cost {money(b.unitCost)}</span>
-                      <br /><span class="small muted">{b.origin === 'correction' ? 'Counted' : 'Bought'} {showDay(b.boughtOn)}{b.supplier && ` from ${b.supplier}`}</span>
+                      <br /><span class="small muted">{b.origin === 'correction' ? 'Counted' : 'Bought'} {showDay(b.boughtOn)}{b.supplierId && ` from ${from.get(b.supplierId)}`}</span>
                     </span>
                     <ExpiryBadge day={b.expiresOn} />
                     <Icon name="next" size={18} />
@@ -170,6 +171,7 @@ export function ProductPage({ id }: { id: string }) {
           </section>
         );
       })}
+      <CostHistory productId={id} />
       <History productId={id} />
       {product.status === 'active' && (
         <button class="btn danger full" onClick={async () => { if (await takeOffShelf({ productId: id }, product.name, total)) go('/stock'); }}>
@@ -208,7 +210,8 @@ function RestockSheet({ variant, name, onClose }: { variant: Variant; name: stri
   const [qty, setQty] = useState('');
   const [cost, setCost] = useState(plainMoney(variant.lastCost));
   const [sell, setSell] = useState(plainMoney(variant.sellPrice));
-  const [supplier, setSupplier] = useState('');
+  const [supplier, setSupplier] = useState(NO_CHOICE);
+  const [pay, setPay] = useState<PayChoice>('other');
   const [boughtOn, setBoughtOn] = useState(today);
   const [expiresOn, setExpiresOn] = useState('');
   const save = async () => {
@@ -216,7 +219,7 @@ function RestockSheet({ variant, name, onClose }: { variant: Variant; name: stri
       const unitCost = parseMoney(cost);
       const sellPrice = parseMoney(sell);
       if (unitCost === null || sellPrice === null) throw new ShopError('Enter prices like 12 or 12.50.');
-      await restock(variant.id, { qty: Number(qty), unitCost, supplier, boughtOn: boughtOn || today, expiresOn });
+      await restock(variant.id, { qty: Number(qty), unitCost, supplierId: await supplierIdOf(supplier), pay, boughtOn: boughtOn || today, expiresOn });
       if (sellPrice !== variant.sellPrice) await setPrice(variant.id, sellPrice);
     });
     if (ok) { toast(`${qty} added to ${name}`); onClose(); }
@@ -229,8 +232,8 @@ function RestockSheet({ variant, name, onClose }: { variant: Variant; name: stri
         <Field label="Selling Price"><MoneyText value={sell} onValue={setSell} /></Field>
         <Field label="Expiry (optional)"><DateText value={expiresOn} onValue={setExpiresOn} /></Field>
         <Field label="Bought on"><DateText value={boughtOn} onValue={setBoughtOn} /></Field>
-        <Field label="Bought from"><Text value={supplier} onValue={setSupplier} /></Field>
       </div>
+      <SupplierFields supplier={supplier} onSupplier={setSupplier} pay={pay} onPay={setPay} />
       <button class="btn main full" onClick={save}>Add to stock</button>
     </Sheet>
   );
@@ -239,12 +242,12 @@ function RestockSheet({ variant, name, onClose }: { variant: Variant; name: stri
 function BatchSheet({ batch, onClose }: { batch: Batch; onClose: () => void }) {
   const [cost, setCost] = useState(plainMoney(batch.unitCost));
   const [expiresOn, setExpiresOn] = useState(batch.expiresOn);
-  const [supplier, setSupplier] = useState(batch.supplier);
+  const [supplier, setSupplier] = useState({ ...NO_CHOICE, id: batch.supplierId });
   const save = async () => {
     const ok = await attempt(async () => {
       const unitCost = parseMoney(cost);
       if (unitCost === null) throw new ShopError('Enter the cost price, like 12 or 12.50.');
-      await updateBatch(batch.id, { unitCost, expiresOn, supplier: supplier.trim() });
+      await updateBatch(batch.id, { unitCost, expiresOn, supplierId: await supplierIdOf(supplier) });
     });
     if (ok) { toast('Saved'); onClose(); }
   };
@@ -253,7 +256,7 @@ function BatchSheet({ batch, onClose }: { batch: Batch; onClose: () => void }) {
       <p class="muted">Fix a mistake here. Sales already made keep the cost they were saved with.</p>
       <Field label="Cost Price (each)"><MoneyText value={cost} onValue={setCost} /></Field>
       <Field label="Expiry (optional)"><DateText value={expiresOn} onValue={setExpiresOn} /></Field>
-      <Field label="Bought from"><Text value={supplier} onValue={setSupplier} /></Field>
+      {batch.origin === 'bought' && <SupplierFields supplier={supplier} onSupplier={setSupplier} />}
       <button class="btn main full" onClick={save}>Save</button>
     </Sheet>
   );

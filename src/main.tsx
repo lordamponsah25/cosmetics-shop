@@ -5,12 +5,14 @@ import { dailySnapshot } from './db/backup';
 import { getSettings, saveSettings } from './db/ops';
 import { enterPractice, isPractice, leavePractice } from './db/schema';
 import { setCurrency } from './domain/money';
+import { CustomerPage, Customers } from './features/customers';
 import { InstallGuide, isInstalled, isIos } from './features/install';
 import { More, useBackupAge } from './features/more';
 import { seedPractice } from './features/practice';
 import { ProductForm } from './features/product-form';
 import { Reports } from './features/reports';
 import { Sell, cartStore } from './features/sell';
+import { SupplierPage } from './features/spending';
 import { ProductPage, Stock } from './features/stock';
 import { AskHost, Field, Icon, SettingsContext, Text, Toast, attempt, createStore, go, useLive, useRoute, useToday, type IconName } from './ui/kit';
 import './ui/styles.css';
@@ -21,6 +23,7 @@ const updateApp = registerSW({ onNeedRefresh: () => updateReady.set(true) });
 const TABS: [string, string, IconName][] = [
   ['sell', 'Sell', 'sell'],
   ['stock', 'Stock', 'stock'],
+  ['customers', 'Customers', 'customers'],
   ['reports', 'Reports', 'reports'],
   ['more', 'More', 'more'],
 ];
@@ -28,6 +31,8 @@ const TABS: [string, string, IconName][] = [
 function Screen({ route: [first, second, third] }: { route: string[] }) {
   if (first === 'stock') return second === 'new' ? <ProductForm key="new" /> : <Stock />;
   if (first === 'product' && second) return third === 'edit' ? <ProductForm key={second} id={second} /> : <ProductPage key={second} id={second} />;
+  if (first === 'customers') return second ? <CustomerPage key={second} id={second} /> : <Customers />;
+  if (first === 'supplier' && second) return <SupplierPage key={second} id={second} />;
   if (first === 'reports') return <Reports tab={second} />;
   if (first === 'more') return <More page={second} />;
   return <Sell />;
@@ -55,7 +60,7 @@ function App() {
       {update && cart.lines.length === 0 && (
         <div class="banner"><span>A new version is ready.</span><button class="btn" onClick={() => updateApp(true)}>Update</button></div>
       )}
-      {settings.onboarded ? <><Screen route={route} /><Nav current={route[0] === 'product' ? 'stock' : route[0] ?? 'sell'} /></> : <Welcome />}
+      {settings.onboarded ? <><Screen route={route} /><Nav current={route[0] === 'product' ? 'stock' : route[0] === 'supplier' ? 'more' : route[0] ?? 'sell'} /></> : <Welcome />}
       <Toast />
       <AskHost />
     </SettingsContext.Provider>

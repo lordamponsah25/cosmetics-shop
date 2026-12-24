@@ -1,14 +1,34 @@
 import { useEffect, useState } from 'preact/hooks';
-import { StockWarning, fullName, recordSale, voidSale } from '../db/ops';
-import { loadCatalog, quickPick, searchItems, type Item } from '../db/queries';
-import { uid } from '../db/schema';
+import { ShopError, StockWarning, fullName, recordSale, voidSale } from '../db/ops';
+import { saveCustomer, BLANK_CUSTOMER } from '../db/ledger';
+import { loadCatalog, quickPick, searchItems, type GiftSet, type Item } from '../db/queries';
+import { db, uid } from '../db/schema';
 import { cartTotals, currency, money, parseMoney, plainMoney, type Discount } from '../domain/money';
 import {
-  Badge, Chips, Empty, Field, Icon, MoneyText, Search, Sheet, Stepper, Text, ask, attempt, createStore, go, toast, useLive,
+  Badge, Chips, Empty, Field, Icon, MoneyText, NO_CHOICE, NamedPicker, Search, Sheet, Stepper, Text, ask, attempt, createStore, go, toast, useLive,
 } from '../ui/kit';
+import { DuePicker } from './customers';
+
+/** Anything with a price tag: one product, or a gift set. */
+interface Thing {
+  key: string;
+  variantId: string;
+  bundleId?: string;
+  name: string;
+  label: string;
+  price: number;
+  stock: number;
+}
+const ofItem = (i: Item): Thing => ({
+  key: i.id, variantId: i.id, name: i.product.name, label: i.variant.label, price: i.variant.sellPrice, stock: i.variant.stock,
+});
+const ofSet = ({ bundle, parts, stock }: GiftSet): Thing => ({
+  key: bundle.id, variantId: '', bundleId: bundle.id, name: bundle.name, price: bundle.price, stock,
+  label: parts.map((p) => `${p.qty > 1 ? `${p.qty} ` : ''}${fullName(p.item.product.name, p.item.variant.label)}`).join(' + '),
+});
 
 interface Line {
-  item: Item;
+  item: Thing;
   qty: number;
   unitPrice: number;
   discount: Discount | null;
@@ -17,35 +37,37 @@ interface Cart {
   id: string;
   lines: Line[];
   discount: Discount | null;
+  /** optional, for the customer's purchase history */
+  customerId: string;
 }
-const emptyCart = (): Cart => ({ id: uid(), lines: [], discount: null });
+const emptyCart = (): Cart => ({ id: uid(), lines: [], discount: null, customerId: '' });
 export const cartStore = createStore<Cart>(emptyCart());
 
-const itemName = (i: Item) => fullName(i.product.name, i.variant.label);
+const itemName = (i: Thing) => (i.bundleId ? i.name : fullName(i.name, i.label));
+const lineInput = (l: Line) => ({ variantId: l.item.variantId, bundleId: l.item.bundleId, qty: l.qty, unitPrice: l.unitPrice, discount: l.discount });
 const totalsOf = (c: Cart) =>
-  cartTotals(c.lines.map((l) => ({ variantId: l.item.id, qty: l.qty, unitPrice: l.unitPrice, discount: l.discount })), c.discount);
+  cartTotals(c.lines.map(lineInput), c.discount);
 
 function setLine(id: string, patch: Partial<Line> | null) {
   const c = cartStore.get();
-  const lines = patch ? c.lines.map((l) => (l.item.id === id ? { ...l, ...patch } : l)) : c.lines.filter((l) => l.item.id !== id);
+  const lines = patch ? c.lines.map((l) => (l.item.key === id ? { ...l, ...patch } : l)) : c.lines.filter((l) => l.item.key !== id);
   cartStore.set(lines.length ? { ...c, lines } : emptyCart());
 }
-function addToCart(item: Item) {
+function addToCart(item: Thing) {
   const c = cartStore.get();
-  const line = c.lines.find((l) => l.item.id === item.id);
-  if (line) setLine(item.id, { qty: line.qty + 1 });
-  else cartStore.set({ ...c, lines: [...c.lines, { item, qty: 1, unitPrice: item.variant.sellPrice, discount: null }] });
+  const line = c.lines.find((l) => l.item.key === item.key);
+  if (line) setLine(item.key, { qty: line.qty + 1 });
+  else cartStore.set({ ...c, lines: [...c.lines, { item, qty: 1, unitPrice: item.price, discount: null }] });
 }
 
 let saving = false;
-async function pay(cash: number, momo: number, momoNote = ''): Promise<boolean> {
+async function pay(cash: number, momo: number, momoNote = '', later?: { credit: number; dueOn: string; customerId: string }): Promise<boolean> {
   if (saving) return false;
   saving = true;
   try {
     const c = cartStore.get();
     const input = {
-      id: c.id, discount: c.discount, cash, momo, momoNote,
-      lines: c.lines.map((l) => ({ variantId: l.item.id, qty: l.qty, unitPrice: l.unitPrice, discount: l.discount })),
+      id: c.id, discount: c.discount, cash, momo, momoNote, customerId: c.customerId, lines: c.lines.map(lineInput), ...later,
     };
     let goBack = false;
     const done = await attempt(async () => {
@@ -74,8 +96,8 @@ async function pay(cash: number, momo: number, momoNote = ''): Promise<boolean> 
     if (!done || goBack) return false;
     cartStore.set(emptyCart());
     navigator.vibrate?.(30);
-    const how = cash && momo ? 'Cash + MoMo' : momo ? 'MoMo' : 'Cash';
-    toast(`Sold: ${money(cash + momo)} · ${how}`, {
+    const how = [cash && 'Cash', momo && 'MoMo', later && 'Pay later'].filter(Boolean).join(' + ') || 'Cash';
+    toast(`Sold: ${money(cash + momo + (later?.credit ?? 0))} · ${how}`, {
       label: 'Undo',
       run: () => void attempt(() => voidSale(input.id)).then((ok) => ok && toast('Sale cancelled. Stock is back.')),
     });
@@ -91,7 +113,7 @@ export function Sell() {
   const [query, setQuery] = useState('');
   const [chip, setChip] = useState('quick');
   const [limit, setLimit] = useState(30);
-  const [open, setOpen] = useState<'' | 'cart' | 'split'>('');
+  const [open, setOpen] = useState<'' | 'cart' | 'split' | 'later'>('');
   const filled = cart.lines.length > 0;
   useEffect(() => {
     // Messages sit above the payment buttons and never cover them.
@@ -111,8 +133,11 @@ export function Sell() {
       </main>
     );
 
-  const inCategory = chip === 'quick' ? catalog.items : catalog.items.filter((i) => i.product.categoryId === chip);
-  const found = query ? searchItems(catalog.items, query) : chip === 'quick' ? quickPick(inCategory, 12) : inCategory;
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found: Thing[] = query
+    ? [...catalog.sets.filter((s) => words.every((w) => s.bundle.name.toLowerCase().includes(w))).map(ofSet), ...searchItems(catalog.items, query).map(ofItem)]
+    : chip === 'sets' ? catalog.sets.map(ofSet)
+      : (chip === 'quick' ? quickPick(catalog.items, 12) : catalog.items.filter((i) => i.product.categoryId === chip)).map(ofItem);
   const totals = totalsOf(cart);
   const count = cart.lines.reduce((s, l) => s + l.qty, 0);
   return (
@@ -122,22 +147,22 @@ export function Sell() {
       {!query && (
         <Chips
           label="Categories" value={chip} onPick={(c) => { setChip(c); setLimit(30); }}
-          options={[['quick', 'Quick Pick'], ...catalog.categories.map((c): [string, string] => [c.id, c.name])]}
+          options={[['quick', 'Quick Pick'], ...(catalog.sets.length ? [['sets', 'Gift Sets'] as [string, string]] : []), ...catalog.categories.map((c): [string, string] => [c.id, c.name])]}
         />
       )}
       {found.length === 0 && <p class="muted">Nothing found. Try a shorter word.</p>}
       <div class="grid">
         {found.slice(0, limit).map((item) => {
-          const qty = cart.lines.find((l) => l.item.id === item.id)?.qty;
+          const qty = cart.lines.find((l) => l.item.key === item.key)?.qty;
           return (
-            <div key={item.id} class={`tile ${qty ? 'in' : ''}`}>
-              <button class="add" onClick={() => addToCart(item)} aria-label={`Add ${itemName(item)}, ${money(item.variant.sellPrice)}${qty ? `, ${qty} in this sale` : ''}`}>
-                <span class="bold">{item.product.name}</span>
-                {item.variant.label && <span class="small muted">{item.variant.label}</span>}
-                <span class="price">{money(item.variant.sellPrice)}</span>
-                {!qty && <span class="small muted">{item.variant.stock > 0 ? `${item.variant.stock} left` : 'None left'}</span>}
+            <div key={item.key} class={`tile ${qty ? 'in' : ''}`}>
+              <button class="add" onClick={() => addToCart(item)} aria-label={`Add ${itemName(item)}, ${money(item.price)}${qty ? `, ${qty} in this sale` : ''}`}>
+                <span class="bold">{item.name}</span>
+                {item.label && <span class="small muted">{item.label}</span>}
+                <span class="price">{money(item.price)}</span>
+                {!qty && <span class="small muted">{item.stock > 0 ? `${item.stock} left` : 'None left'}</span>}
               </button>
-              {qty && <Stepper name={itemName(item)} qty={qty} min={0} onQty={(n) => setLine(item.id, n ? { qty: n } : null)} />}
+              {qty && <Stepper name={itemName(item)} qty={qty} min={0} onQty={(n) => setLine(item.key, n ? { qty: n } : null)} />}
             </div>
           );
         })}
@@ -148,7 +173,7 @@ export function Sell() {
         <div class="bar">
           <div>
             <button class="btn plain full" style={{ justifyContent: 'space-between', padding: '0.25rem' }} onClick={() => setOpen('cart')}>
-              <span style={{ textAlign: 'left' }}>{count} {count === 1 ? 'item' : 'items'}<br /><span class="small">See sale &amp; change</span></span>
+              <span style={{ textAlign: 'left' }}>{count} {count === 1 ? 'item' : 'items'}<br /><span class="small">Change or pay later</span></span>
               <span class="big nowrap">{money(totals.total)}</span>
             </button>
             <div class="row">
@@ -159,8 +184,9 @@ export function Sell() {
           </div>
         </div>
       )}
-      {open === 'cart' && count > 0 && <CartSheet onClose={() => setOpen('')} onSplit={() => setOpen('split')} />}
+      {open === 'cart' && count > 0 && <CartSheet onClose={() => setOpen('')} onSplit={() => setOpen('split')} onLater={() => setOpen('later')} />}
       {open === 'split' && count > 0 && <SplitSheet onClose={() => setOpen('')} />}
+      {open === 'later' && count > 0 && <LaterSheet onClose={() => setOpen('')} />}
     </main>
   );
 }
@@ -171,9 +197,10 @@ const Top0 = () => (
   </header>
 );
 
-function CartSheet({ onClose, onSplit }: { onClose: () => void; onSplit: () => void }) {
+function CartSheet({ onClose, onSplit, onLater }: { onClose: () => void; onSplit: () => void; onLater: () => void }) {
   const cart = cartStore.use();
   const totals = totalsOf(cart);
+  const customers = useLive(() => db.customers.toArray(), []);
   const [given, setGiven] = useState('');
   const [note, setNote] = useState('');
   const cashGiven = parseMoney(given);
@@ -186,16 +213,16 @@ function CartSheet({ onClose, onSplit }: { onClose: () => void; onSplit: () => v
     <Sheet title="This sale" onClose={onClose}>
       <div class="list">
         {cart.lines.map((l, i) => (
-          <div key={l.item.id} style={{ padding: '0.5rem 1rem' }}>
+          <div key={l.item.key} style={{ padding: '0.5rem 1rem' }}>
             <div class="row">
               <div class="grow">
                 <div class="bold">{itemName(l.item)}</div>
                 <div class="small muted">{money(l.unitPrice)} each</div>
               </div>
-              <button class="btn icon plain" aria-label={`Remove ${itemName(l.item)}`} onClick={() => setLine(l.item.id, null)}><Icon name="close" /></button>
+              <button class="btn icon plain" aria-label={`Remove ${itemName(l.item)}`} onClick={() => setLine(l.item.key, null)}><Icon name="close" /></button>
             </div>
             <div class="row">
-              <Stepper name={itemName(l.item)} qty={l.qty} onQty={(qty) => setLine(l.item.id, { qty })} />
+              <Stepper name={itemName(l.item)} qty={l.qty} onQty={(qty) => setLine(l.item.key, { qty })} />
               <span class="grow right">
                 <b>{money(totals.lines[i]!.total)}</b>
                 {totals.lines[i]!.discount > 0 && <span class="small muted"><br />{money(totals.lines[i]!.discount)} off</span>}
@@ -203,7 +230,7 @@ function CartSheet({ onClose, onSplit }: { onClose: () => void; onSplit: () => v
             </div>
             <details>
               <summary class="small">Discount on this item</summary>
-              <DiscountInput value={l.discount} onValue={(discount) => setLine(l.item.id, { discount })} />
+              <DiscountInput value={l.discount} onValue={(discount) => setLine(l.item.key, { discount })} />
             </details>
           </div>
         ))}
@@ -244,7 +271,16 @@ function CartSheet({ onClose, onSplit }: { onClose: () => void; onSplit: () => v
           <button class="btn pay both" aria-label="Both: part cash, part MoMo" onClick={onSplit}>Both</button>
         </div>
       )}
-      {cart.lines.some((l) => l.item.variant.stock < l.qty) && <Badge kind="warn" icon="warn">More than the app counts in stock</Badge>}
+      {totals.total > 0 && <button class="btn full" onClick={onLater}><Icon name="clock" /> Pay later (credit)</button>}
+      {!!customers?.length && (
+        <Field label="Regular customer (optional)">
+          <select class="input" value={cart.customerId} onChange={(e) => cartStore.set({ ...cartStore.get(), customerId: e.currentTarget.value })}>
+            <option value="">None</option>
+            {customers.sort((a, b) => a.name.localeCompare(b.name)).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </Field>
+      )}
+      {cart.lines.some((l) => l.item.stock < l.qty) && <Badge kind="warn" icon="warn">More than the app counts in stock</Badge>}
       <button class="btn plain full" onClick={() => { cartStore.set(emptyCart()); onClose(); }}>Clear this sale</button>
     </Sheet>
   );
@@ -278,6 +314,45 @@ function SplitSheet({ onClose }: { onClose: () => void }) {
         if (ok && (await pay(cashPart, momoPart, note))) onClose();
       }}>Save sale</button>
       <Field label="MoMo note (optional)"><Text value={note} onValue={setNote} placeholder="Sender name or last digits" /></Field>
+    </Sheet>
+  );
+}
+
+/** Credit: who owes, how much they pay now, and when they will pay the rest. */
+function LaterSheet({ onClose }: { onClose: () => void }) {
+  const cart = cartStore.use();
+  const total = totalsOf(cart).total;
+  const customers = useLive(() => db.customers.toArray(), []);
+  const [who, setWho] = useState({ ...NO_CHOICE, id: cart.customerId });
+  const [phone, setPhone] = useState('');
+  const [now, setNow] = useState('');
+  const [method, setMethod] = useState<'cash' | 'momo'>('cash');
+  const [dueOn, setDueOn] = useState('');
+  const paid = now.trim() ? parseMoney(now) : 0;
+  const isNew = who.fresh !== null || customers?.length === 0;
+  const save = async () => {
+    let customerId = who.id;
+    const ok = await attempt(async () => {
+      if (paid === null || paid >= total) throw new ShopError(`Enter what they pay now. It must be less than ${money(total)}.`);
+      if (!customerId && !who.fresh?.trim()) throw new ShopError('Choose who will pay later, or type a new name.');
+      if (!customerId) {
+        customerId = await saveCustomer({ ...BLANK_CUSTOMER, name: who.fresh!, phone });
+        setWho({ id: customerId, fresh: null });
+      }
+    });
+    if (!ok) return;
+    const later = { credit: total - paid!, dueOn, customerId };
+    if (await pay(method === 'cash' ? paid! : 0, method === 'momo' ? paid! : 0, '', later)) onClose();
+  };
+  return (
+    <Sheet title="Pay later" onClose={onClose}>
+      <NamedPicker label="Who will pay later?" none="Choose a customer" list={customers ?? []} value={who} onValue={setWho} />
+      {isNew && <Field label="Phone (optional)"><Text value={phone} onValue={setPhone} inputMode="tel" /></Field>}
+      <Field label="Paying now (optional)"><MoneyText value={now} onValue={setNow} /></Field>
+      {!!paid && <Chips label="Paying now with" value={method} onPick={setMethod} options={[['cash', 'Cash'], ['momo', 'MoMo']]} />}
+      <DuePicker value={dueOn} onValue={setDueOn} />
+      <div class="row"><span class="grow bold">Will owe you</span><span class="big nowrap">{money(Math.max(0, total - (paid ?? 0)))}</span></div>
+      <button class="btn main pay full" onClick={save}>Save sale</button>
     </Sheet>
   );
 }

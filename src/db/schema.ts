@@ -1,6 +1,6 @@
 import Dexie, { type EntityTable, type Table } from 'dexie';
 import type { Allocation } from '../domain/batches';
-import type { Day } from '../domain/dates';
+import { dayToDate, type Day } from '../domain/dates';
 
 export type Shelf = 'active' | 'archived';
 
@@ -39,7 +39,7 @@ export interface Batch {
   qtyIn: number;
   qtyLeft: number;
   unitCost: number;
-  supplier: string;
+  supplierId: string;
   boughtOn: Day;
   expiresOn: Day | '';
   origin: 'bought' | 'correction';
@@ -77,6 +77,10 @@ export interface Sale {
   cost: number;
   cash: number;
   momo: number;
+  /** the part the customer still owes at the time of the sale */
+  credit: number;
+  customerId: string;
+  customerName: string;
   momoNote: string;
   refSaleId: string;
   voidedAt: number;
@@ -96,6 +100,9 @@ export interface SaleItem {
   cost: number;
   allocations: Allocation[];
   returnedQty: number;
+  /** set when the item was sold inside a gift set */
+  bundleId: string;
+  bundleName: string;
   day: Day;
   status: 'done' | 'void';
 }
@@ -106,8 +113,91 @@ export interface MoneyMove {
   at: number;
   method: 'cash' | 'momo';
   amount: number;
-  kind: 'sale' | 'void' | 'refund';
+  kind: 'sale' | 'void' | 'refund' | 'expense' | 'supplier' | 'credit';
   refId: string;
+}
+
+/** 'other' = her own money, so the shop's cash and MoMo do not change */
+export type PaidWith = 'cash' | 'momo' | 'other';
+
+export interface Expense {
+  id: string;
+  day: Day;
+  at: number;
+  category: string;
+  amount: number;
+  method: PaidWith;
+  note: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string;
+  note: string;
+}
+
+/** One wholesale purchase. It has the same id as the batch it created, and outlives a purged product. */
+export interface Purchase {
+  id: string;
+  supplierId: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  label: string;
+  qty: number;
+  unitCost: number;
+  total: number;
+  day: Day;
+  at: number;
+}
+
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  /** set when paid at the time of buying; '' for a later payment */
+  purchaseId: string;
+  amount: number;
+  method: PaidWith;
+  day: Day;
+  at: number;
+  note: string;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  shades: string;
+  skin: string;
+  note: string;
+  followUpOn: Day | '';
+  followUpNote: string;
+  createdAt: number;
+}
+
+/** The credit book. Sales are positive (they owe more); payments, cancelled sales and returns are negative. */
+export interface CreditEntry {
+  id: string;
+  customerId: string;
+  customerName: string;
+  day: Day;
+  at: number;
+  kind: 'sale' | 'payment' | 'void' | 'return';
+  amount: number;
+  method: 'cash' | 'momo' | '';
+  saleId: string;
+  dueOn: Day | '';
+  note: string;
+}
+
+export interface Bundle {
+  id: string;
+  name: string;
+  price: number;
+  parts: { variantId: string; qty: number }[];
+  soldCount: number;
+  createdAt: number;
 }
 
 export interface Named {
@@ -149,7 +239,46 @@ export interface Snapshot {
   body: string | ArrayBuffer;
 }
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+type Row = Record<string, unknown>;
+export type Rows = Record<string, Row[]>;
+const V1_TABLES = [
+  'products', 'variants', 'categories', 'brands', 'photos', 'batches', 'stockMoves',
+  'sales', 'saleItems', 'moneyMoves', 'auditLog', 'settings',
+];
+
+/** Version 1 -> 2. Used both when the app updates and when an old backup is restored. */
+export function toVersion2(d: Rows): Rows {
+  const suppliers = new Map<string, Row>();
+  const products = new Map((d.products ?? []).map((p) => [p.id, p]));
+  const variants = new Map((d.variants ?? []).map((v) => [v.id, v]));
+  const purchases: Row[] = [];
+  const supplierPayments: Row[] = [];
+  const batches = (d.batches ?? []).map(({ supplier, ...b }) => {
+    const name = String(supplier ?? '').trim();
+    const key = name.toLowerCase();
+    if (name && !suppliers.has(key)) suppliers.set(key, { id: uid(), name, phone: '', note: '' });
+    const supplierId = name ? suppliers.get(key)!.id : '';
+    if (b.origin === 'bought') {
+      const total = Number(b.qtyIn) * Number(b.unitCost);
+      const at = dayToDate(String(b.boughtOn)).getTime();
+      purchases.push({
+        id: b.id, supplierId, productId: b.productId, variantId: b.variantId, name: products.get(b.productId)?.name ?? '',
+        label: variants.get(b.variantId)?.label ?? '', qty: b.qtyIn, unitCost: b.unitCost, total, day: b.boughtOn, at,
+      });
+      // Version 1 did not ask how stock was paid for, so nothing is owed and no shop money moves.
+      supplierPayments.push({ id: uid(), supplierId, purchaseId: b.id, amount: total, method: 'other', day: b.boughtOn, at, note: '' });
+    }
+    return { ...b, supplierId };
+  });
+  return {
+    ...d, batches, purchases, supplierPayments, suppliers: [...suppliers.values()],
+    sales: (d.sales ?? []).map((s) => ({ ...s, credit: 0, customerId: '', customerName: '' })),
+    saleItems: (d.saleItems ?? []).map((i) => ({ ...i, bundleId: '', bundleName: '' })),
+    expenses: [], customers: [], creditEntries: [], bundles: [],
+  };
+}
 
 export class ShopDB extends Dexie {
   products!: EntityTable<Product, 'id'>;
@@ -165,6 +294,13 @@ export class ShopDB extends Dexie {
   auditLog!: EntityTable<AuditEntry, 'id'>;
   settings!: Table<{ key: string; value: unknown }, string>;
   snapshots!: EntityTable<Snapshot, 'day'>;
+  expenses!: EntityTable<Expense, 'id'>;
+  suppliers!: EntityTable<Supplier, 'id'>;
+  purchases!: EntityTable<Purchase, 'id'>;
+  supplierPayments!: EntityTable<SupplierPayment, 'id'>;
+  customers!: EntityTable<Customer, 'id'>;
+  creditEntries!: EntityTable<CreditEntry, 'id'>;
+  bundles!: EntityTable<Bundle, 'id'>;
 
   constructor(name: string) {
     super(name);
@@ -183,11 +319,34 @@ export class ShopDB extends Dexie {
       settings: 'key',
       snapshots: 'day',
     });
+    this.version(2)
+      .stores({
+        sales: 'id, day, customerId',
+        expenses: 'id, day',
+        suppliers: 'id',
+        purchases: 'id, supplierId, productId, variantId',
+        supplierPayments: 'id, supplierId, purchaseId',
+        customers: 'id',
+        creditEntries: 'id, customerId, saleId, day',
+        bundles: 'id',
+      })
+      .upgrade(async (tx) => {
+        const data: Rows = { photos: [] };
+        for (const t of V1_TABLES) if (t !== 'photos') data[t] = await tx.table(t).toArray();
+        // A copy of the records exactly as they were, in case anything about the update goes wrong.
+        const body = JSON.stringify({
+          app: 'cosmetics-shop', schemaVersion: 1, createdAt: new Date().toISOString(), photosIncluded: false, counts: {}, checksum: '', data,
+        });
+        await tx.table('snapshots').put({ day: 'before-update', at: Date.now(), body });
+        const next = toVersion2(data);
+        for (const t of ['batches', 'sales', 'saleItems', 'suppliers', 'purchases', 'supplierPayments']) await tx.table(t).bulkPut(next[t]!);
+      });
   }
 }
 
 /** Everything in a backup. Snapshots stay on the phone. */
 export const BACKUP_TABLES = [
+  'expenses', 'suppliers', 'purchases', 'supplierPayments', 'customers', 'creditEntries', 'bundles',
   'products', 'variants', 'categories', 'brands', 'photos', 'batches', 'stockMoves',
   'sales', 'saleItems', 'moneyMoves', 'auditLog', 'settings',
 ] as const;

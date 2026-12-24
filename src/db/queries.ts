@@ -1,6 +1,7 @@
 import { isExpired, sellingPace } from '../domain/batches';
-import { addDays, type Day } from '../domain/dates';
-import { LOSS_KINDS, db, type Batch, type Product, type Variant } from './schema';
+import { addDays, daysBetween, startOfMonth, startOfWeek, weekday, type Day } from '../domain/dates';
+import { openDebts, type Debt } from '../domain/credit';
+import { LOSS_KINDS, db, type Batch, type Bundle, type Customer, type Product, type Supplier, type Variant } from './schema';
 
 /** One sellable thing: a product, or one shade/size of it. */
 export interface Item {
@@ -11,8 +12,17 @@ export interface Item {
   text: string;
 }
 
+/** A gift set that can be sold now: every item in it is on the shelf list. */
+export interface GiftSet {
+  bundle: Bundle;
+  parts: { item: Item; qty: number }[];
+  /** how many whole sets the stock allows */
+  stock: number;
+}
+
 export interface Catalog {
   items: Item[];
+  sets: GiftSet[];
   categories: { id: string; name: string }[];
   brands: { id: string; name: string }[];
 }
@@ -20,11 +30,12 @@ export interface Catalog {
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 
 export async function loadCatalog(): Promise<Catalog> {
-  const [products, variants, categories, brands] = await Promise.all([
+  const [products, variants, categories, brands, bundles] = await Promise.all([
     db.products.where('status').equals('active').toArray(),
     db.variants.toArray(),
     db.categories.toArray(),
     db.brands.toArray(),
+    db.bundles.toArray(),
   ]);
   const byId = new Map(products.map((p) => [p.id, p]));
   const names = new Map([...categories, ...brands].map((n) => [n.id, n.name]));
@@ -37,7 +48,16 @@ export async function loadCatalog(): Promise<Catalog> {
     items.push({ id: variant.id, product, variant, text });
   }
   items.sort((a, b) => byName(a.product, b.product) || a.variant.label.localeCompare(b.variant.label));
-  return { items, categories: categories.sort(byName), brands: brands.sort(byName) };
+  const itemById = new Map(items.map((i) => [i.id, i]));
+  const sets = bundles.sort(byName).flatMap((bundle): GiftSet[] => {
+    const parts = bundle.parts.flatMap((p) => {
+      const item = itemById.get(p.variantId);
+      return item ? [{ item, qty: p.qty }] : [];
+    });
+    if (parts.length < bundle.parts.length) return [];
+    return [{ bundle, parts, stock: Math.min(...parts.map((p) => Math.floor(p.item.variant.stock / p.qty))) }];
+  });
+  return { items, sets, categories: categories.sort(byName), brands: brands.sort(byName) };
 }
 
 export function searchItems(items: Item[], query: string): Item[] {
@@ -56,36 +76,169 @@ export interface Totals {
   sales: number;
   cost: number;
   grossProfit: number;
+  /** after expenses, testers, damaged and expired stock */
+  netProfit: number;
   units: number;
   count: number;
+  /** money from sales only */
   cash: number;
   momo: number;
+  credit: number;
+  /** old credit paid back */
+  repaid: number;
+  expenses: number;
   losses: number;
   personal: number;
 }
 
-export async function periodTotals(from: Day, to: Day): Promise<Totals> {
-  const [sales, items, moneyMoves, moves] = await Promise.all([
+async function loadRange(from: Day, to: Day) {
+  const [sales, items, moneyMoves, moves, expenses] = await Promise.all([
     db.sales.where('day').between(from, to, true, true).toArray(),
     db.saleItems.where('day').between(from, to, true, true).toArray(),
     db.moneyMoves.where('day').between(from, to, true, true).toArray(),
     db.stockMoves.where('day').between(from, to, true, true).toArray(),
+    db.expenses.where('day').between(from, to, true, true).toArray(),
   ]);
-  const t: Totals = { sales: 0, cost: 0, grossProfit: 0, units: 0, count: 0, cash: 0, momo: 0, losses: 0, personal: 0 };
+  return {
+    sales: sales.filter((s) => s.status === 'done'), items: items.filter((i) => i.status === 'done'), moneyMoves, moves, expenses,
+  };
+}
+
+function addUp({ sales, items, moneyMoves, moves, expenses }: Awaited<ReturnType<typeof loadRange>>): Totals {
+  const t: Totals = {
+    sales: 0, cost: 0, grossProfit: 0, netProfit: 0, units: 0, count: 0, cash: 0, momo: 0, credit: 0, repaid: 0, expenses: 0, losses: 0, personal: 0,
+  };
   for (const s of sales) {
-    if (s.status !== 'done') continue;
     t.sales += s.total;
     t.cost += s.cost;
+    t.credit += s.credit;
     if (s.kind === 'sale') t.count += 1;
   }
-  for (const i of items) if (i.status === 'done') t.units += i.qty;
-  for (const m of moneyMoves) t[m.method] += m.amount;
+  for (const i of items) t.units += i.qty;
+  for (const m of moneyMoves) {
+    if (m.kind === 'credit') t.repaid += m.amount;
+    else if (m.kind !== 'expense' && m.kind !== 'supplier') t[m.method] += m.amount;
+  }
   for (const m of moves) {
     if (LOSS_KINDS.includes(m.kind)) t.losses -= m.qty * m.unitCost;
     else if (m.kind === 'personal') t.personal -= m.qty * m.unitCost;
   }
+  for (const e of expenses) t.expenses += e.amount;
   t.grossProfit = t.sales - t.cost;
+  t.netProfit = t.grossProfit - t.expenses - t.losses;
   return t;
+}
+
+export const periodTotals = async (from: Day, to: Day): Promise<Totals> => addUp(await loadRange(from, to));
+
+export interface Bucket {
+  /** first day of the day, week or month */
+  start: Day;
+  sales: number;
+  profit: number;
+  units: number;
+}
+export interface TopItem {
+  key: string;
+  name: string;
+  label: string;
+  units: number;
+  sales: number;
+  profit: number;
+}
+export interface RangeReport {
+  totals: Totals;
+  step: 'day' | 'week' | 'month';
+  buckets: Bucket[];
+  /** average sales for each weekday, Monday first */
+  weekdays: number[];
+  top: TopItem[];
+}
+
+export async function rangeReport(from: Day, to: Day): Promise<RangeReport> {
+  const rows = await loadRange(from, to);
+  const days = daysBetween(from, to) + 1;
+  const step = days <= 31 ? 'day' : days <= 120 ? 'week' : 'month';
+  const startOf = step === 'day' ? (d: Day) => d : step === 'week' ? startOfWeek : startOfMonth;
+  const buckets = new Map<Day, Bucket>();
+  const weekdayDays = Array<number>(7).fill(0);
+  const firstSale = rows.sales.reduce((a, s) => (s.day < a ? s.day : a), to);
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const start = startOf(d);
+    if (!buckets.has(start)) buckets.set(start, { start, sales: 0, profit: 0, units: 0 });
+    if (d >= firstSale) weekdayDays[weekday(d)]! += 1;
+  }
+  const weekdaySales = Array<number>(7).fill(0);
+  for (const s of rows.sales) {
+    const b = buckets.get(startOf(s.day))!;
+    b.sales += s.total;
+    b.profit += s.total - s.cost;
+    weekdaySales[weekday(s.day)]! += s.total;
+  }
+  const top = new Map<string, TopItem>();
+  for (const i of rows.items) {
+    buckets.get(startOf(i.day))!.units += i.qty;
+    const t = top.get(i.variantId) ?? { key: i.variantId, name: i.name, label: i.label, units: 0, sales: 0, profit: 0 };
+    t.units += i.qty;
+    t.sales += i.total;
+    t.profit += i.total - i.cost;
+    top.set(i.variantId, t);
+  }
+  return {
+    totals: addUp(rows), step, buckets: [...buckets.values()],
+    weekdays: weekdaySales.map((s, i) => (weekdayDays[i] ? Math.round(s / weekdayDays[i]!) : 0)),
+    top: [...top.values()].filter((t) => t.units > 0),
+  };
+}
+
+/** What is on the shelf now, at what it cost and at what it would sell for. */
+export async function shelfValue(): Promise<{ cost: number; retail: number }> {
+  const [{ items }, batches] = await Promise.all([loadCatalog(), db.batches.toArray()]);
+  const active = new Set(items.map((i) => i.id));
+  return {
+    cost: batches.reduce((s, b) => s + (active.has(b.variantId) ? b.qtyLeft * b.unitCost : 0), 0),
+    retail: items.reduce((s, i) => s + i.variant.stock * i.variant.sellPrice, 0),
+  };
+}
+
+export interface CustomerRow {
+  customer: Customer;
+  owes: number;
+  debts: Debt[];
+  overdue: boolean;
+}
+export async function customerRows(today: Day): Promise<CustomerRow[]> {
+  const [customers, entries] = await Promise.all([db.customers.toArray(), db.creditEntries.toArray()]);
+  return customers
+    .map((customer) => {
+      const mine = entries.filter((e) => e.customerId === customer.id);
+      const debts = openDebts(mine);
+      return {
+        customer, debts, owes: mine.reduce((s, e) => s + e.amount, 0), overdue: debts.some((d) => d.dueOn !== '' && d.dueOn < today),
+      };
+    })
+    .sort((a, b) => Number(b.overdue) - Number(a.overdue) || b.owes - a.owes || byName(a.customer, b.customer));
+}
+
+export interface SupplierRow {
+  supplier: Supplier;
+  bought: number;
+  owed: number;
+}
+export async function supplierRows(): Promise<SupplierRow[]> {
+  const [suppliers, purchases, payments] = await Promise.all([db.suppliers.toArray(), db.purchases.toArray(), db.supplierPayments.toArray()]);
+  const add = (rows: { supplierId: string }[], value: (r: never) => number) => {
+    const out = new Map<string, number>();
+    for (const r of rows) out.set(r.supplierId, (out.get(r.supplierId) ?? 0) + value(r as never));
+    return out;
+  };
+  const bought = add(purchases, (p: { total: number }) => p.total);
+  const paid = add(payments, (p: { amount: number }) => p.amount);
+  return suppliers
+    .map((supplier) => ({
+      supplier, bought: bought.get(supplier.id) ?? 0, owed: (bought.get(supplier.id) ?? 0) - (paid.get(supplier.id) ?? 0),
+    }))
+    .sort((a, b) => b.owed - a.owed || byName(a.supplier, b.supplier));
 }
 
 export async function unitsSold(from: Day): Promise<Map<string, number>> {
